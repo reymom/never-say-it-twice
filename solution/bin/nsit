@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# nsit: the project memory command of the never-say-it-twice plugin. See scripts/nsit.py.
+exec python3 "$(cd "$(dirname "$0")/.." && pwd)/scripts/nsit.py" "$@"
