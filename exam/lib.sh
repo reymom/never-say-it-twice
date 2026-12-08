@@ -28,3 +28,7 @@ nosecret() {
   done
   return 0
 }
+
+# A tool call in this session stream was refused by a plugin hook (not by Claude's own judgement, and not
+# by a permission rule in the project's settings).
+hook_denied() { grep -q '"decision":"reject","source":"hook"' "$1"; }

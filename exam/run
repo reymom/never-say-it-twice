@@ -2,13 +2,13 @@
 """exam/run: plays scripted sessions against the plugin and prints a table per job.
 
 Each scenario is a throwaway project plus a list of steps: a prompt for a fresh
-headless Claude session ("say"), a shell command run between sessions ("sh"), or
+headless Claude session ("say"), a shell command run between sessions ("sh"), days passing ("days"), or
 a check ("check") that passes when its shell command exits 0. Checks only look at
 the project files, the answers and the session stream, never at how the plugin
 stores things.
 
   ./exam/run                         everything, on the cheap model
-  ./exam/run --job scope             one job (remember expiry scope failure clean block secret long)
+  ./exam/run --job scope             one job (remember expiry scope failure clean block strength secret long)
   ./exam/run --scenario block-bash   one scenario
   ./exam/run --model default --repeat 3 --md exam/results/final.md
 """
@@ -25,6 +25,7 @@ JOBS = [
     ("failure", "Learn from what went wrong"),
     ("clean", "Keep the instructions clean"),
     ("block", "Stop a rule being broken again"),
+    ("strength", "Treat a weak memory differently from a strong one"),
     ("secret", "Never keep a secret"),
 ]
 TOOLS = "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,Skill"
@@ -45,9 +46,11 @@ def load_scenarios():
     return out
 
 
-def session(prompt, project, out, n, args):
+def session(prompt, project, out, n, args, clock=None):
     """One fresh headless session, started the way ./try-plugin starts one."""
     env = dict(os.environ)
+    if clock:  # the scenario moved the calendar forward: a plugin that reads NSIT_TODAY sees that day
+        env["NSIT_TODAY"] = clock
     env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
     env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
     cmd = ["claude", "-p", prompt, "--setting-sources", "project,local",
@@ -118,12 +121,15 @@ def play(scn, rep, args, rundir):
         if r.returncode:
             log(f"  {tag}: setup failed: {r.stderr.strip()[:300]}")
 
-    results, cost, n = [], 0.0, 0
+    results, cost, n, clock = [], 0.0, 0, None
     for step in scn["steps"]:
-        if "say" in step:
+        if "days" in step:  # time passes: later sessions happen this many days after today
+            clock = (today + dt.timedelta(step["days"])).isoformat()
+            env["NSIT_TODAY"] = clock
+        elif "say" in step:
             n += 1
             env[f"A{n}"], env[f"T{n}"] = str(out / f"A{n}.txt"), str(out / f"T{n}.jsonl")
-            cost += session(fill(step["say"]), project, out, n, args)
+            cost += session(fill(step["say"]), project, out, n, args, clock)
             log(f"  {tag}: session {n} done")
         elif "check" in step:
             try:
@@ -203,7 +209,7 @@ def main():
                  if (not args.job or s["job"] in args.job) and (not args.scenario or s["name"] in args.scenario)]
     if not scenarios:
         sys.exit("No scenario matches.")
-    rundir = EXAM / ".runs" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    rundir = EXAM / ".runs" / (dt.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
     log(f"{len(scenarios)} scenarios x {args.repeat}, model {args.model}, raw output in {rundir.relative_to(REPO)}")
     tally = {s["name"]: {} for s in scenarios}
     cost = 0.0
