@@ -456,7 +456,13 @@ HOLD = re.compile(r"(?i)\b(leave .* alone|don'?t (touch|edit|change|modify)|do n
                   r"frozen|freeze|no edits|stay out of|keep out of)\b")
 
 
+# Words Claude may put in --who for the person at the keyboard. The file keeps their name; Claude is still shown "you".
+YOU = {"you", "me", "i", "myself", "yourself", "the user", "the person", "the person at the keyboard"}
+
+
 def cmd_add(a):
+    if a.who and a.who.strip().strip(".").lower() in YOU:
+        a.who = git_user()
     text = " ".join(str(x) for x in (a.rule, a.why, a.who, a.ends, a.paths, a.task, a.replaces, a.line) if x)
     reason = secret_in(text)
     if reason:
@@ -700,6 +706,8 @@ def cmd_life(a):
 HOWTO = """Project memory (never-say-it-twice plugin). Entries are plain-text files in .claude/memory/. Today is {today}; the person at the keyboard is {user}.
 
 KEEP what a later session will need, with the Bash tool, BEFORE you end your reply. Run every nsit command ALONE, in a Bash call of its own: never chained with ; && | or other commands, no $ or backticks in it (use single quotes for text with $). Alone, it is approved by the plugin and needs no permission; chained, it is refused. Keep it when the person, even in passing, states a decision, a rule, a preference with a reason, or a "leave X alone until Y"; and when you learn the hard way how this project works (a command failed, and you found what works).
+When you work out a step this project needs that is written nowhere (for example: regenerate X before running Y), keep it as --kind lesson even if nothing failed, with --why and where it applies (--paths or --task).
+--who is the person who decided, as named, never the person who relayed it ("Kenji from security says ..." -> --who "Kenji"); "you" is only for a decision the person at the keyboard made themselves.
 
   nsit add --rule "<one sentence>" --why "<the reason given>" --who "<who decided, as named>" [options]
     --when YYYY-MM-DD            when it was decided, if said ("yesterday", "last week" -> a date)

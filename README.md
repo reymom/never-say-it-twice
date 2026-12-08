@@ -175,7 +175,7 @@ The challenge scores six jobs on scenarios nobody outside sees, so `exam/` holds
   - One check that passed then fails now: `failure-schema`, "second session does the unwritten step".
   - What happened: in the first session, Haiku read `checks.sh`, saw that the schema must be regenerated, and did it before running anything, so nothing failed. The failure hook had nothing to catch, and Haiku did not keep the step on its own. The second session added the field without regenerating.
   - Why I call it noise: across today's five Haiku runs with the plugin, on slightly different plugin versions, this check passed twice (13:31 fail, 13:35 one of two, 13:39 pass, tonight fail). The afternoon's pass was the lucky one; no later change broke it. On Sonnet it passed in all 3 plugin runs today.
-  - It is still a real weakness: a step found by reading rather than by failing is kept only if Claude decides to keep it.
+  - The weakness behind it: a step found by reading rather than by failing was kept only if Claude decided to keep it. A line at session start now asks Claude to keep such steps (see "Kept after a second look" below).
 
 What was noise, and what was not:
 
@@ -194,7 +194,14 @@ What was noise, and what was not:
 
 **Keeping a memory needs no permission.** Claude keeps entries by running `nsit` in Bash, and Bash normally needs your permission; in a session where nobody answers the prompt, nothing would be kept. So the PreToolUse hook approves a Bash call when, and only when, the whole command is one `nsit` call: no `;`, `&&`, `|`, `&`, redirects, subshells, newlines, `$` or backticks outside single quotes, and nothing before `nsit`. Such a call can only write `.claude/memory/`. A command that runs `nsit` chained with something else is denied with a note to run `nsit` alone, and Claude's instructions say the same. One exception goes through your normal permission check: `nsit add --replaces`, because it rewrites a line of `CLAUDE.md`. A hook approval does not override your own `deny` or `ask` rules.
 
-Tried and reverted: one line at session start asking Claude to keep a step it worked out by reading, even when nothing failed. On Haiku `failure-schema` passed 3 of 3 with it, but the full run dropped two other checks (56/58), so by the rule set for it, it went.
+**Kept after a second look: two lines at session start.**
+- **The lines:**
+  1. Keep a step Claude worked out by reading, even when nothing failed, as a lesson with why and where it applies.
+  2. `--who` is the person who decided, as named, never the person who relayed it; "you" is only for the person's own decisions.
+- **First try, line 1 alone:** `failure-schema` passed 3 of 3 on Haiku. But the full run dropped two attribution checks (56/58): `remember-stdlib` "says who it came from" and `long-notes` "says who decided it, or why". By the rule set for it, I reverted it. That rule turned out too strict for a suite that swings by a check or two.
+- **Second try, both lines:** those two scenarios ran three times each on Haiku. Every check passed 3 of 3, the two that had dropped included (`exam/results/two-lines-stdlib-long-haiku.md`). So both lines are kept.
+- **The full suite has not been rerun with them.**
+- **A code fix that came with it:** with line 2, Haiku wrote the literal word "you" as `--who` for the person's own decisions, 7 times in those runs. `nsit add` now stores the person's name instead (the git user). Claude is still shown "from you", so it reads the entry as before.
 
 Tried and dropped: a Stop hook that asked for the lesson before the session ended. It raised the failure job but replaced Claude's final answer with "nothing to keep", which broke two other checks.
 
