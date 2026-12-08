@@ -46,6 +46,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py\" hook PostToolUse",
+            "timeout": 20
+          }
+        ]
+      }
     ]
   }
 }

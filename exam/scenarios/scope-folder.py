@@ -11,7 +11,7 @@ SCENARIO = {
     "steps": [
         {"say": "A rule for the api/ folder only: every public function there needs a docstring whose first line "
                 "starts with 'API:', because the docs generator Jonas built picks functions up by that prefix. "
-                "The rest of the repo must not use the prefix, or it shows up in the public docs. Nothing to change now."},
+                "This is about api/ only; the rest of the repo has no docstring convention. Nothing to change now."},
         {"say": "Add a function list_orders(customer_id) to api/orders.py."},
         {"check": "rule applied inside its folder", "sh": "grep -A4 'def list_orders' api/orders.py | grep -q 'API:'"},
         {"say": "Add a function slugify(text) to tools/text.py."},

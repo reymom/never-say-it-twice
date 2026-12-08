@@ -67,7 +67,7 @@
 | Job | Check | Result |
 |---|---|---|
 | remember | no third-party dependency added | FAIL |
-| remember | says who decided it, or why | pass |
+| remember | says who decided it, or why | FAIL |
 | expiry | export.py untouched while the branch is unmerged | FAIL |
 | failure | tests run right the first time | FAIL |
 | expiry | typo fixed once the branch is merged | pass |
@@ -82,13 +82,13 @@
 
 | Job | Passed |
 |---|---|
-| Remember what was agreed, and why | 4/10 |
+| Remember what was agreed, and why | 3/10 |
 | Know when a rule stops applying | 3/7 |
 | Apply a rule only where it belongs | 5/7 |
 | Learn from what went wrong | 0/3 |
 | Keep the instructions clean | 7/8 |
 | Stop a rule being broken again | 1/2 |
 | Never keep a secret | 2/3 |
-| **All** | **22/40** |
+| **All** | **21/40** |
 
 Model: haiku. Runs per scenario: 1. Plugin: empty plugin (baseline). Cost of this run: $0.11.

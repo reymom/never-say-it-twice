@@ -195,13 +195,18 @@ def words_hit(words, text):
 
 
 def similar(a, b):
-    tok = lambda s: {w for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) > 2 and w not in STOP}
+    """How much two sentences say the same thing: shared words over all words, endings cut off."""
+    tok = lambda s: {w[:4] for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) > 2 and w not in STOP}
     A, B = tok(a), tok(b)
-    return len(A & B) / max(1, min(len(A), len(B))) if A and B else 0.0
+    if not A or not B:
+        return 0.0
+    both = len(A & B)
+    # one sentence inside a longer one is the same thing said again, if it is long enough to judge
+    return max(both / len(A | B), both / min(len(A), len(B)) * 0.75 if min(len(A), len(B)) >= 4 else 0.0)
 
 
 STOP = set("the and for that this with you your are our all any always never not must before after when from into "
-           "have has will should every each run use".split())
+           "have has will should every each run use remember reminder about just know".split())
 
 
 def instruction_lines():
@@ -226,6 +231,21 @@ def renamed_to(old):
     return ""
 
 
+def branch_names(cond):
+    """Words of an end condition that name a branch: a real ref, or the word next to 'branch'."""
+    words = [w.strip("`'\".,;:()") for w in cond.split()]
+    near = [words[i + d] for i, w in enumerate(words) if w.lower() == "branch" for d in (-1, 1) if 0 <= i + d < len(words)]
+    skip = ("the", "is", "branch", "when", "until", "merged", "main", "master", "into", "a", "to", "has", "been", "gets")
+    out = []
+    for w in words:
+        if not w or w.lower() in skip:
+            continue
+        if (git("rev-parse", "--verify", "--quiet", "refs/heads/" + w)
+                or git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + w) or w in near):
+            out.append(w)
+    return out
+
+
 def branch_merged(b):
     for ref in (b, "origin/" + b):
         if git("rev-parse", "--verify", "--quiet", ref):
@@ -242,12 +262,11 @@ def sweep():
         if not e.active:
             continue
         cond, why = e.get("ends"), ""
-        m = re.search(r"branch [`'\"]?([\w./-]+?)[`'\"]? (is|gets|has been) merged", cond)
-        if m:
-            b = m.group(1)
-            if branch_merged(m.group(1)):
-                why = f"branch {m.group(1)} is merged"
-        m = re.search(r"\bon (\d{4}-\d\d-\d\d)", cond)
+        if re.search(r"\bmerged?\b", cond):
+            for b in branch_names(cond):
+                if branch_merged(b):
+                    why = f"branch {b} is merged"
+        m = re.search(r"(\d{4}-\d\d-\d\d)", cond)
         if m and TODAY >= m.group(1):
             why = f"its end date {m.group(1)} has come"
         if why:
@@ -269,6 +288,10 @@ def sweep():
     return ended, stale
 
 
+def temporary():
+    return [e for e in load() if e.active and e.get("ends") not in ("", "never")]
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_add(a):
@@ -280,22 +303,26 @@ def cmd_add(a):
     if a.replaces:
         return replace_line(a)
     for name, i, ln in instruction_lines():
-        if similar(a.rule, ln) >= 0.75:
+        if similar(a.rule, ln) >= 0.6:
             sys.exit(f"NOT KEPT: {name} line {i} already says this: \"{ln}\". Nothing to add. If the remark changes "
                      f"that line, run add again with --replaces \"<a few words of the old line>\" --line \"<the new line>\".")
     for e in load():
-        if e.get("rule") and similar(a.rule, e.get("rule")) >= 0.75:
+        if e.get("rule") and similar(a.rule, e.get("rule")) >= 0.6:
             sys.exit(f"NOT KEPT: entry [{e.id}] already says this: \"{e.get('rule')}\". Nothing to add. "
                      f"To change it, end it (nsit end {e.id} --because ...) and add the new one.")
+    learned = "Claude, who found it out when a command failed"
+    source = "a command that failed" if a.kind == "lesson" and a.source == "a remark in a session" else a.source
     applies = []
     if a.paths:
         applies.append("only in " + ", ".join(p.strip() for p in a.paths.split(",")))
     if a.task:
         applies.append("only for tasks about " + ", ".join(t.strip() for t in a.task.split(",")))
     e = new_entry(a.title or a.rule, {
-        "rule": a.rule, "why": a.why, "who": a.who or git_user(), "when": a.when or TODAY, "kind": a.kind,
+        "rule": a.rule, "why": a.why, "who": a.who or (learned if a.kind == "lesson" else git_user()),
+        "when": a.when or TODAY, "kind": a.kind,
         "applies": "; ".join(applies) or "everywhere", "ends": a.ends or "never", "status": "active",
-        "watch": watch_text(a), "broken": broken_text(a.broken) if a.broken else "", "recorded": f"{TODAY} by {git_user()}, from {a.source}"})
+        "watch": watch_text(a), "broken": broken_text(a.broken) if a.broken else "",
+        "recorded": f"{TODAY} in a session of {git_user()}, from {source}"})
     print(f"Kept as [{e.id}] in {e.path.relative_to(ROOT)}")
 
 
@@ -341,7 +368,7 @@ def replace_line(a):
     e = new_entry("Changed in " + name + ": " + (a.title or a.line), {
         "rule": f"see {name} line {i} (the line was replaced, not added to)", "why": a.why, "who": a.who or git_user(),
         "when": a.when or TODAY, "kind": "change", "applies": "everywhere", "ends": "never",
-        "status": "active (lives in " + name + ")", "recorded": f"{TODAY} by {git_user()}, from {a.source}"})
+        "status": "active (lives in " + name + ")", "recorded": f"{TODAY} in a session of {git_user()}, from {a.source}"})
     print(f"Replaced {name} line {i}. Reason and author kept as [{e.id}]. Do not add the rule anywhere else.")
 
 
@@ -407,9 +434,9 @@ KEEP what a later session will need, with the Bash tool, BEFORE you end your rep
     --broken N                   with a block option: the person says it has already been broken N times
     --replaces "<words of an outdated line in CLAUDE.md>" --line "<its new text>"   the remark changes a written line: replace it, never add a contradicting one
 
-Rules: scope it as narrowly as the person did (omit --paths/--task only if it holds everywhere). Do not keep one-off requests. Do not keep what CLAUDE.md or an entry already says. NEVER put a secret value (key, token, password, .env value) in an entry or in CLAUDE.md: name the variable instead. Other commands: nsit list [--all], nsit end <id> --because "...", nsit move <id> --to <new path>.
+Rules: scope it as narrowly as the person did (omit --paths/--task only if it holds everywhere). Do not keep one-off requests. Do not keep what CLAUDE.md or an entry already says. NEVER put a secret value (key, token, password, .env value) in an entry or in CLAUDE.md: name the variable instead. Other commands: nsit end <id> --because "...", nsit move <id> --to <new path>, nsit list [--all]. Entries that apply to your work are shown to you by themselves, at the moment they apply: do not run nsit list or read .claude/memory/ unless the person asks what is kept.
 
-USE the entries you are shown: follow them, and when one shapes what you do or answer, say so with whose rule it is, since when, and why. If a request goes against an active entry (for example editing a file that is on hold), do not do that part: say which entry stops you and why, and what would lift it."""
+USE the entries you are shown: follow them, and when one shapes what you do or answer, say so with whose rule it is, since when, and why. If a request goes against an active entry (for example editing a file that is on hold), do not do that part: say which entry stops you and why, and what would lift it. If you can verify yourself that a temporary entry's end condition is met, end it and go ahead."""
 
 CUES = re.compile(r"\b(decided|decision|insist\w*|agreed|from now on|whenever|always|never|don'?t|do not|until|"
                   r"remember|heads[- ]up|by the way|for the record|rule|because|must|go with|just so you know|leave)\b", re.I)
@@ -439,6 +466,9 @@ def out(event, context=None, deny=None):
         hso.update(permissionDecision="deny", permissionDecisionReason=deny)
     if context:
         hso["additionalContext"] = context[:9500]
+    if os.environ.get("NSIT_DEBUG"):  # for the exam: what each hook said, appended to a file of your choosing
+        with open(os.environ["NSIT_DEBUG"], "a") as fh:
+            fh.write(json.dumps(hso) + "\n")
     if len(hso) > 1:
         print(json.dumps({"hookSpecificOutput": hso}))
     sys.exit(0)
@@ -452,6 +482,11 @@ def hook_session_start(ev):
         parts.append("Standing entries (they apply everywhere in this project):\n" + "\n".join(e.line() for e in standing))
     if ended:
         parts.append("Ended since last session (tell the person if it touches their request):\n" + "\n".join(ended))
+    temp = temporary()
+    if temp:
+        parts.append("Temporary entries, still active. If you can see that one's end condition is now met, end it "
+                     "yourself (nsit end <id> --because ...), tell the person, and carry on without it:\n" +
+                     "\n".join(f"- [{e.id}] ends {e.get('ends')}" for e in temp))
     if stale:
         parts.append("Gone stale because the code moved. Raise this with the person in your reply:\n" + "\n".join(stale))
     shown(ev.get("session_id"), [e.id for e in standing])
@@ -496,6 +531,8 @@ def hook_pre_tool(ev):
     cmd = ti.get("command", "") if tool == "Bash" else ""
     rel = norm(ti.get("file_path") or ti.get("notebook_path") or "") if tool != "Bash" else ""
     if cmd and re.match(r"\s*nsit\b", cmd):
+        if re.match(r"\s*nsit\s+add\b", cmd):
+            shown(sid, ["_kept"])
         out("PreToolUse")
     if tool in ("Edit", "Write", "MultiEdit") and (rel.startswith(".claude/") or Path(rel).name.startswith("CLAUDE")):
         new = " ".join(str(v) for k, v in ti.items() if k in ("content", "new_string")) + json.dumps(ti.get("edits", ""))
@@ -540,22 +577,40 @@ def hook_pre_tool(ev):
     out("PreToolUse", "\n\n".join(context))
 
 
+FAILED = re.compile(r"(?i)\b(error|refus\w+|traceback|command not found|no such file|permission denied|cannot|"
+                    r"fail(ed|ure)?|does not match|exit(ed)?( with)?( code| status)?[ :=]+[1-9])\b")
+
+
 def hook_failure(ev):
+    """Two notes per session at most: one when a command fails, one when a later command then works."""
+    name = ev.get("hook_event_name") or "PostToolUseFailure"
     if ev.get("tool_name") != "Bash" or ev.get("is_interrupt"):
-        out("PostToolUseFailure")
+        out(name)
+    cmd = (ev.get("tool_input") or {}).get("command", "")
     sid = ev.get("session_id")
-    if "_failure_note" in shown(sid):
-        out("PostToolUseFailure")
-    shown(sid, ["_failure_note"])
-    out("PostToolUseFailure", "That command failed. If the cause is how this project works (a needed variable, a step that "
-        "must come first, a different command) rather than a slip, then once you have found what works, keep it so the "
-        "next session does not fail the same way: nsit add --kind lesson --rule \"<what to do, with the exact command>\" "
-        "--why \"<what fails otherwise>\" --task \"<words a request for this work would contain, e.g. test, tests>\" "
-        "(or --paths <the file whose change needs the step>).")
+    seen = shown(sid)
+    failed = True
+    if name == "PostToolUse":  # exit 0, but the output may still say it failed (cmd; echo done)
+        resp = ev.get("tool_response")
+        text = resp if isinstance(resp, str) else json.dumps(resp or "")
+        failed = bool(FAILED.search(text[:4000]))
+    looking = bool(re.match(r"\s*(nsit|cat|ls|grep|rg|head|tail|find|git (log|show|diff|status))\b", cmd))
+    if failed and not (looking and not re.search(r"[;&|]", cmd)) and "_failure_note" not in seen:
+        shown(sid, ["_failure_note"])
+        out(name, "That command looks like it failed. If the cause is how this project works (a needed variable, a step "
+            "that must come first, a different command) rather than a slip, find what works; you will then keep it as a lesson.")
+    if not failed and not looking and "_failure_note" in seen and "_fixed_note" not in seen:
+        shown(sid, ["_fixed_note"])
+        out(name, "This worked after the earlier failure. If you had to find out something about how this project works "
+            "to get here, keep it NOW, before anything else, so the next session does not fail the same way: "
+            "nsit add --kind lesson --rule \"<what to do, with the exact command>\" --why \"<what fails otherwise>\" "
+            "--task \"<words a request for this work would contain, e.g. test, tests>\" (or --paths <the file whose change "
+            "needs the step>). If it was only a slip, keep nothing.")
+    out(name)
 
 
 HOOKS = {"SessionStart": hook_session_start, "UserPromptSubmit": hook_prompt, "PreToolUse": hook_pre_tool,
-         "PostToolUseFailure": hook_failure}
+         "PostToolUseFailure": hook_failure, "PostToolUse": hook_failure}
 
 
 def main():
