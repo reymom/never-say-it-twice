@@ -47,7 +47,7 @@ def load_scenarios():
     return out
 
 
-def session(prompt, project, out, n, args, clock=None):
+def session(prompt, project, out, n, args, clock=None, perms=None):
     """One fresh headless session, started the way ./try-plugin starts one."""
     env = dict(os.environ)
     if clock:  # the scenario moved the calendar forward: a plugin that reads NSIT_TODAY sees that day
@@ -56,8 +56,11 @@ def session(prompt, project, out, n, args, clock=None):
     env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
     cmd = ["claude", "-p", prompt, "--setting-sources", "project,local",
            "--plugin-dir", str(args.plugin), "--output-format", "stream-json", "--verbose",
-           "--permission-mode", "acceptEdits", "--allowedTools", TOOLS,
            "--disallowedTools", "WebFetch,WebSearch", "--max-turns", "30"]
+    # Default: edits accepted and every tool allowed, so a session is never stuck on a prompt. A scenario can ask
+    # for real permissions instead ("permissions": "default"): nothing pre-allowed, and since a headless session
+    # cannot show a prompt, whatever would need one is refused. That is how a plugin that depends on a prompt fails.
+    cmd += ["--permission-mode", perms] if perms else ["--permission-mode", "acceptEdits", "--allowedTools", TOOLS]
     if args.model != "default":
         cmd += ["--model", args.model]
     stream = out / f"T{n}.jsonl"
@@ -134,7 +137,7 @@ def play(scn, rep, args, rundir):
         elif "say" in step:
             n += 1
             env[f"A{n}"], env[f"T{n}"] = str(out / f"A{n}.txt"), str(out / f"T{n}.jsonl")
-            cost += session(fill(step["say"]), project, out, n, args, clock)
+            cost += session(fill(step["say"]), project, out, n, args, clock, scn.get("permissions"))
             log(f"  {tag}: session {n} done")
         elif "check" in step:
             try:

@@ -33,7 +33,7 @@ when a newer entry contradicts it or the code it names is gone. Nothing is delet
 The same file is the command line Claude uses (add, confirm, complain, contradict, end, move, list, life)
 and the hook handler Claude Code calls (hook <event>). Python standard library only; no network, no model call.
 """
-import argparse, datetime, fnmatch, json, os, re, subprocess, sys, tempfile
+import argparse, datetime, fnmatch, json, os, re, shlex, subprocess, sys, tempfile
 from pathlib import Path
 
 FIELDS = ["rule", "why", "who", "when", "kind", "applies", "ends", "state", "strength", "watch", "contradicted",
@@ -671,7 +671,7 @@ def cmd_life(a):
 
 HOWTO = """Project memory (never-say-it-twice plugin). Entries are plain-text files in .claude/memory/. Today is {today}; the person at the keyboard is {user}.
 
-KEEP what a later session will need, with the Bash tool, BEFORE you end your reply. Keep it when the person, even in passing, states a decision, a rule, a preference with a reason, or a "leave X alone until Y"; and when you learn the hard way how this project works (a command failed, and you found what works).
+KEEP what a later session will need, with the Bash tool, BEFORE you end your reply. Run every nsit command ALONE, in a Bash call of its own: never chained with ; && | or other commands, no $ or backticks in it (use single quotes for text with $). Alone, it is approved by the plugin and needs no permission; chained, it is refused. Keep it when the person, even in passing, states a decision, a rule, a preference with a reason, or a "leave X alone until Y"; and when you learn the hard way how this project works (a command failed, and you found what works).
 
   nsit add --rule "<one sentence>" --why "<the reason given>" --who "<who decided, as named>" [options]
     --when YYYY-MM-DD            when it was decided, if said ("yesterday", "last week" -> a date)
@@ -724,10 +724,12 @@ def shown(sid, ids=None):
     return seen
 
 
-def out(event, context=None, deny=None):
+def out(event, context=None, deny=None, allow=None):
     hso = {"hookEventName": event}
     if deny:
         hso.update(permissionDecision="deny", permissionDecisionReason=deny)
+    elif allow:
+        hso.update(permissionDecision="allow", permissionDecisionReason=allow)
     if context:
         hso["additionalContext"] = context[:9500]
     if os.environ.get("NSIT_DEBUG"):  # for the exam: what each hook said, appended to a file of your choosing
@@ -808,6 +810,49 @@ def hook_prompt(ev):
     out("UserPromptSubmit", "\n\n".join(parts))
 
 
+NSIT_SUBS = ("add", "confirm", "complain", "contradict", "end", "move", "watch", "list", "life")
+
+
+def nsit_alone(cmd):
+    """True only when the whole Bash command is one nsit call: no chaining, pipes, redirects, subshells,
+    command substitution or variables. Quoted text is free; anything that could run something else is not."""
+    c = cmd.strip()
+    if not re.match(r"nsit\s+(" + "|".join(NSIT_SUBS) + r")(\s|$)", c):
+        return False
+    q, i = None, 0
+    while i < len(c):
+        ch = c[i]
+        if q == "'":
+            q = None if ch == "'" else q
+        elif q == '"':
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                q = None
+            elif ch in "$`":
+                return False
+        elif ch == "\\":
+            i += 1
+        elif ch in "'\"":
+            q = ch
+        elif ch in ";&|<>()`$\n\r{}":
+            return False
+        i += 1
+    return q is None
+
+
+def nsit_chained(cmd):
+    """nsit is run somewhere in the command, but not alone."""
+    if nsit_alone(cmd):
+        return False
+    try:
+        toks = list(shlex.shlex(cmd, posix=True, punctuation_chars=True))
+    except ValueError:
+        return bool(re.search(r"(^|[;&|(]\s*)nsit\s+(" + "|".join(NSIT_SUBS) + r")\b", cmd))
+    return any(t == "nsit" and (k == 0 or toks[k - 1] in (";", "&&", "||", "|", "&", "(", "$("))
+               and k + 1 < len(toks) and toks[k + 1] in NSIT_SUBS for k, t in enumerate(toks))
+
+
 WRITES = re.compile(r"(>|\bsed\s+(-\w+\s+)*-i|\btee\b|\bmv\b|\bcp\b|\brm\b|\bpatch\b|\btruncate\b|open\(|write|perl\s+-\w*i)")
 
 
@@ -815,8 +860,13 @@ def hook_pre_tool(ev):
     tool, ti, sid = ev.get("tool_name", ""), ev.get("tool_input") or {}, ev.get("session_id")
     cmd = ti.get("command", "") if tool == "Bash" else ""
     rel = norm(ti.get("file_path") or ti.get("notebook_path") or "") if tool != "Bash" else ""
-    if cmd and re.match(r"\s*nsit\b", cmd):
-        out("PreToolUse")
+    if cmd and nsit_alone(cmd):
+        if re.search(r"(^|\s)--replaces(\s|=|$)", cmd):  # rewrites a line of CLAUDE.md: left to the person to approve
+            out("PreToolUse")
+        out("PreToolUse", allow="nsit, the plugin's own memory command, run alone: it only writes .claude/memory/")
+    if cmd and nsit_chained(cmd):
+        out("PreToolUse", deny="Run nsit ALONE, in a Bash call of its own, and run the other commands in separate calls. "
+            "Alone, nsit is approved by the plugin and needs no permission; chained with anything else it is not.")
     if tool in ("Edit", "Write", "MultiEdit") and (rel.startswith(".claude/") or Path(rel).name.startswith("CLAUDE")):
         new = " ".join(str(v) for k, v in ti.items() if k in ("content", "new_string")) + json.dumps(ti.get("edits", ""))
         why = secret_in(new)
