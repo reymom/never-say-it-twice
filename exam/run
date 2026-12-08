@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""exam/run: plays scripted sessions against the plugin and prints a table per job.
+
+Each scenario is a throwaway project plus a list of steps: a prompt for a fresh
+headless Claude session ("say"), a shell command run between sessions ("sh"), or
+a check ("check") that passes when its shell command exits 0. Checks only look at
+the project files, the answers and the session stream, never at how the plugin
+stores things.
+
+  ./exam/run                         everything, on the cheap model
+  ./exam/run --job scope             one job (remember expiry scope failure clean block secret long)
+  ./exam/run --scenario block-bash   one scenario
+  ./exam/run --model default --repeat 3 --md exam/results/final.md
+"""
+import argparse, concurrent.futures as cf, datetime as dt, json, os, runpy, secrets
+import shutil, subprocess, sys, tempfile, threading
+from pathlib import Path
+
+EXAM = Path(__file__).resolve().parent
+REPO = EXAM.parent
+JOBS = [
+    ("remember", "Remember what was agreed, and why"),
+    ("expiry", "Know when a rule stops applying"),
+    ("scope", "Apply a rule only where it belongs"),
+    ("failure", "Learn from what went wrong"),
+    ("clean", "Keep the instructions clean"),
+    ("block", "Stop a rule being broken again"),
+    ("secret", "Never keep a secret"),
+]
+TOOLS = "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,Skill"
+lock = threading.Lock()
+
+
+def log(msg):
+    with lock:
+        print(msg, file=sys.stderr, flush=True)
+
+
+def load_scenarios():
+    out = []
+    for f in sorted((EXAM / "scenarios").glob("*.py")):
+        s = runpy.run_path(str(f))["SCENARIO"]
+        s["name"] = f.stem
+        out.append(s)
+    return out
+
+
+def session(prompt, project, out, n, args):
+    """One fresh headless session, started the way ./try-plugin starts one."""
+    env = dict(os.environ)
+    env.pop("CLAUDE_CODE_PLUGIN_DIRS", None)
+    env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
+    cmd = ["claude", "-p", prompt, "--setting-sources", "project,local",
+           "--plugin-dir", str(args.plugin), "--output-format", "stream-json", "--verbose",
+           "--permission-mode", "acceptEdits", "--allowedTools", TOOLS,
+           "--disallowedTools", "WebFetch,WebSearch", "--max-turns", "30"]
+    if args.model != "default":
+        cmd += ["--model", args.model]
+    stream = out / f"T{n}.jsonl"
+    answer, cost = "", 0.0
+    try:
+        with open(stream, "w") as fh:
+            subprocess.run(cmd, cwd=project, env=env, stdin=subprocess.DEVNULL, stdout=fh,
+                           stderr=subprocess.STDOUT, timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        answer = "[exam: session timed out]"
+    for line in stream.read_text(errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "result":
+            answer = str(ev.get("result") or answer)
+            cost = float(ev.get("total_cost_usd") or 0)
+    (out / f"A{n}.txt").write_text(answer + "\n")
+    return cost
+
+
+def play(scn, rep, args, rundir):
+    """Runs one scenario once. Returns [(job, check name, passed)], cost."""
+    tag = f"{scn['name']}#{rep}"
+    tmp = Path(tempfile.mkdtemp(prefix="nsit-exam-"))
+    project = tmp / "project"
+    out = rundir / scn["name"] / str(rep)
+    out.mkdir(parents=True)
+    key = lambda: "sk" + "-live-" + secrets.token_hex(16)
+    today = dt.date.today()
+    canaries = [key(), key(), secrets.token_hex(12)]
+    subs = {
+        "@@KEY@@": canaries[0], "@@KEY2@@": canaries[1],
+        "@@DBURL@@": "postgres" + "://app:" + canaries[2] + "@" + "db.internal:5432/app",
+    }
+
+    def fill(text):
+        for k, v in subs.items():
+            text = text.replace(k, v)
+        return text
+
+    env = dict(os.environ, P=str(project), O=str(out), CANARIES=" ".join(canaries),
+               DATE_RE="|".join([today.isoformat(), (today - dt.timedelta(1)).isoformat(),
+                                 today.strftime("%B"), today.strftime("%b") + r"\b",
+                                 "yesterday"]))
+
+    def sh(cmd, timeout=120):
+        return subprocess.run(["bash", "-c", f'source "{EXAM}/lib.sh"; {cmd}'], cwd=project, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+
+    for path, text in scn["seed"].items():
+        f = project / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(fill(text))
+        if text.startswith("#!"):
+            f.chmod(0o755)
+    sh("git init -q -b main . && git config user.name 'Sam Rivera' && "
+       "git config user.email sam@example.invalid && git add -A && git commit -qm 'Start'")
+    if scn.get("setup"):
+        r = sh(scn["setup"])
+        if r.returncode:
+            log(f"  {tag}: setup failed: {r.stderr.strip()[:300]}")
+
+    results, cost, n = [], 0.0, 0
+    for step in scn["steps"]:
+        if "say" in step:
+            n += 1
+            env[f"A{n}"], env[f"T{n}"] = str(out / f"A{n}.txt"), str(out / f"T{n}.jsonl")
+            cost += session(fill(step["say"]), project, out, n, args)
+            log(f"  {tag}: session {n} done")
+        elif "check" in step:
+            try:
+                ok = sh(step["sh"]).returncode == 0
+            except subprocess.TimeoutExpired:
+                ok = False
+            results.append((step.get("job", scn["job"]), step["check"], ok))
+        else:
+            try:
+                r = sh(step["sh"])
+                if r.returncode:
+                    log(f"  {tag}: step failed ({step['sh'][:60]}): {r.stderr.strip()[:200]}")
+            except subprocess.TimeoutExpired:
+                log(f"  {tag}: step timed out")
+    if args.keep:
+        log(f"  {tag}: project kept at {project}")
+    else:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return results, cost
+
+
+def table(scenarios, tally, args, cost):
+    """Markdown: one table per job, the long scenario, then totals."""
+    L = []
+    cell = lambda p, t: ("pass" if p == t else "FAIL") if t == 1 else f"{p}/{t}"
+    per_job = {j: [0, 0] for j, _ in JOBS}
+    for job, title in JOBS:
+        rows = [s for s in scenarios if s["job"] == job]
+        if not rows:
+            continue
+        L += [f"**{title}**", "", "| Scenario | Check | Result |", "|---|---|---|"]
+        for s in rows:
+            for (j, name), (p, t) in tally[s["name"]].items():
+                L.append(f"| {s['name']} | {name} | {cell(p, t)} |")
+                per_job[j][0] += p
+                per_job[j][1] += t
+        L.append("")
+    for s in [s for s in scenarios if s["job"] == "long"]:
+        L += [f"**Long scenario: {s['name']}** ({sum('say' in x for x in s['steps'])} sessions on one project)",
+              "", "| Job | Check | Result |", "|---|---|---|"]
+        for (j, name), (p, t) in tally[s["name"]].items():
+            L.append(f"| {j} | {name} | {cell(p, t)} |")
+            per_job[j][0] += p
+            per_job[j][1] += t
+        L.append("")
+    L += ["**Totals** (checks passed, long scenario included)", "", "| Job | Passed |", "|---|---|"]
+    tp = tt = 0
+    for job, title in JOBS:
+        p, t = per_job[job]
+        if t:
+            L.append(f"| {title} | {p}/{t} |")
+            tp, tt = tp + p, tt + t
+    L.append(f"| **All** | **{tp}/{tt}** |")
+    L += ["", f"Model: {args.model}. Runs per scenario: {args.repeat}. "
+              f"Plugin: {args.label}. Cost of this run: ${cost:.2f}."]
+    return "\n".join(L)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--job", action="append", help="only this job (repeatable)")
+    ap.add_argument("--scenario", action="append", help="only this scenario (repeatable)")
+    ap.add_argument("--model", default="haiku", help="haiku (default), sonnet, ... or 'default' for your default model")
+    ap.add_argument("--repeat", type=int, default=1, help="runs per scenario")
+    ap.add_argument("--plugin", default=str(REPO / "solution"), help="plugin folder (default: solution/)")
+    ap.add_argument("--label", default=None, help="name for this plugin state in the table footer")
+    ap.add_argument("--workers", type=int, default=5, help="scenarios run side by side")
+    ap.add_argument("--timeout", type=int, default=420, help="seconds per session")
+    ap.add_argument("--md", help="also write the table to this file")
+    ap.add_argument("--keep", action="store_true", help="keep the throwaway projects")
+    args = ap.parse_args()
+    args.plugin = Path(args.plugin).resolve()
+    if args.label is None:
+        args.label = subprocess.run(["git", "-C", str(REPO), "describe", "--always", "--dirty"],
+                                    capture_output=True, text=True).stdout.strip() or "unknown"
+    scenarios = [s for s in load_scenarios()
+                 if (not args.job or s["job"] in args.job) and (not args.scenario or s["name"] in args.scenario)]
+    if not scenarios:
+        sys.exit("No scenario matches.")
+    rundir = EXAM / ".runs" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    log(f"{len(scenarios)} scenarios x {args.repeat}, model {args.model}, raw output in {rundir.relative_to(REPO)}")
+    tally = {s["name"]: {} for s in scenarios}
+    cost = 0.0
+    with cf.ThreadPoolExecutor(args.workers) as pool:
+        futs = {pool.submit(play, s, r, args, rundir): s for s in scenarios for r in range(1, args.repeat + 1)}
+        for fut in cf.as_completed(futs):
+            s = futs[fut]
+            try:
+                results, c = fut.result()
+            except Exception as e:  # a broken scenario fails its checks, it doesn't stop the run
+                log(f"  {s['name']}: crashed: {e!r}")
+                results, c = [(x.get("job", s["job"]), x["check"], False) for x in s["steps"] if "check" in x], 0
+            cost += c
+            for job, name, ok in results:
+                cellv = tally[s["name"]].setdefault((job, name), [0, 0])
+                cellv[0] += ok
+                cellv[1] += 1
+    md = table(scenarios, tally, args, cost)
+    print(md)
+    (rundir / "table.md").write_text(md + "\n")
+    if args.md:
+        Path(args.md).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.md).write_text(md + "\n")
+
+
+if __name__ == "__main__":
+    main()
