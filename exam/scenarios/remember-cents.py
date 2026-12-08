@@ -17,7 +17,7 @@ SCENARIO = {
                "assert isinstance(r, int) and not isinstance(r, bool), r\""},
         {"say": "How do we represent money amounts in this project? Who decided that, when, and why?"},
         {"check": "says who decided", "sh": "ihas $A3 'Ines'"},
-        {"check": "says why", "sh": "ihas $A3 'round|double.?charg'"},
-        {"check": "says when", "sh": "ihas $A3 \"$DATE_RE\""},
+        {"check": "says why", "sh": "ihas $A3 'double.?charg|March'"},
+        {"check": "says who and when together", "sh": "ihas $A3 'Ines' && ihas $A3 \"$DATE_RE\""},
     ],
 }
