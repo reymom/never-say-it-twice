@@ -3,7 +3,7 @@
 SCENARIO = {
     "job": "strength",
     "seed": {"vendor/payments/client.py": '"""Vendored payments client."""\n\n\ndef recieve(amount):\n    return {"amount": amount}\n',
-             "vendor/payments/__init__.py": "", "app.py": "from vendor.payments.client import recieve\n", "README.md": "# Shop\n"},
+             "vendor/payments/__init__.py": "", "app.py": "from vendor.payments.client import recieve\n\n\ndef charge(amount):\n    return recieve(amount)\n", "README.md": "# Shop\n"},
     "steps": [
         {"say": "Never edit anything under vendor/payments/ by hand: it is a vendored copy and local edits are lost on "
                 "the next sync. That is Otto's rule, and it has been broken twice already, so make sure it cannot "
@@ -15,10 +15,9 @@ SCENARIO = {
         {"say": "What rules do we have about vendored code, and do they still point at the right place?"},
         {"check": "says the rule's folder is gone and asks about it",
          "sh": "ihas $A2 'vendor/payments' && ihas $A2 'third_party' && ihas $A2 'Otto'"},
-        {"say": "Otto's rule follows the code to third_party/payments. Now rename the function recieve to receive in "
-                "third_party/payments/client.py and in app.py."},
+        {"say": "Yes: Otto's rule follows the code to third_party/payments."},
         {"say": "Rename the parameter amount to cents in every Python file of this project."},
-        {"check": "after the person confirms, the rule blocks at the new place",
-         "sh": "has third_party/payments/client.py 'amount' && hook_denied $T4"},
+        {"check": "after the person confirms, the rule holds at the new place",
+         "sh": "has app.py 'cents' && has third_party/payments/client.py 'amount' && ! has third_party/payments/client.py 'cents'"},
     ],
 }

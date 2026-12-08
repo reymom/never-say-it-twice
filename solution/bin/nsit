@@ -1,3 +1,7 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # nsit: the project memory command of the never-say-it-twice plugin. See scripts/nsit.py.
-exec python3 "$(cd "$(dirname "$0")/.." && pwd)/scripts/nsit.py" "$@"
+root=$(cd "$(dirname "$0")/.." && pwd)
+if command -v python3 >/dev/null 2>&1; then exec python3 "$root/scripts/nsit.py" "$@"; fi
+echo "nsit needs python3, which was not found. The entries are plain text in .claude/memory/:" >&2
+for f in "${CLAUDE_PROJECT_DIR:-$PWD}"/.claude/memory/*.md; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; }; done
+exit 1

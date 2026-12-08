@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """nsit: the project memory behind the never-say-it-twice plugin.
 
-One entry per file in .claude/memory/, plain text:
+One entry per file in .claude/memory/, plain text, with its state, its strength and what moved it:
 
     # Amounts are integer cents
 
@@ -12,18 +12,40 @@ One entry per file in .claude/memory/, plain text:
     kind: decision
     applies: everywhere
     ends: never
-    status: active
-    recorded: 2026-12-08 by Sam Rivera, from a remark in a session
+    state: confirmed (1 time)
+    strength: 4 of 9
+    recorded: 2026-12-08 in a session of Sam Rivera, from a remark in a session
 
-The same file is the command line Claude uses (add, list, end, move) and the hook
-handler Claude Code calls (hook <event>). Python standard library only; no network,
-no model call.
+    history:
+    - 2026-12-08 born: heard once, from Ines (strength 2)
+    - 2026-12-09 confirmed: the person repeated it (2 -> 4)
+
+Strength decides how an entry is used, never whether it exists:
+    0-1  fading      asked about ("said once, weeks ago, still true?"), never applied silently
+    2-3  heard once  stated, marked as said once
+    4    confirmed   stated
+    5-9  enforced    stated, and its action is blocked if it names one
+It goes up when the person repeats or confirms it (to 4), and by 3 each time it is broken or complained
+about. It goes down by 1 for every 3 weeks nobody used or confirmed it (6 weeks once confirmed), and by 2
+when a newer entry contradicts it or the code it names is gone. Nothing is deleted by going down.
+
+The same file is the command line Claude uses (add, confirm, complain, contradict, end, move, list, life)
+and the hook handler Claude Code calls (hook <event>). Python standard library only; no network, no model call.
 """
-import argparse, datetime, fnmatch, hashlib, json, os, re, subprocess, sys, tempfile
+import argparse, datetime, fnmatch, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
-FIELDS = ["rule", "why", "who", "when", "kind", "applies", "ends", "status", "watch", "broken", "recorded"]
-TODAY = datetime.date.today().isoformat()
+FIELDS = ["rule", "why", "who", "when", "kind", "applies", "ends", "state", "strength", "watch", "contradicted",
+          "used", "recorded"]
+TODAY = os.environ.get("NSIT_TODAY") or datetime.date.today().isoformat()  # NSIT_TODAY: a clock for tests
+TOP, ENFORCED, CONFIRMED, BORN, FADING = 9, 5, 4, 2, 1
+
+
+def days_since(date):
+    try:
+        return (datetime.date.fromisoformat(TODAY) - datetime.date.fromisoformat(date[:10])).days
+    except Exception:
+        return 0
 
 
 # ---------------------------------------------------------------- project and store
@@ -52,8 +74,8 @@ def git(*args):
 
 
 class Entry:
-    def __init__(self, path, title, data):
-        self.path, self.title, self.d = path, title, data
+    def __init__(self, path, title, data, hist=None):
+        self.path, self.title, self.d, self.hist = path, title, data, hist or []
 
     @property
     def id(self):
@@ -64,7 +86,12 @@ class Entry:
 
     @property
     def active(self):
-        return self.get("status").startswith("active")
+        return not self.get("state").startswith("ended")
+
+    @property
+    def strength(self):
+        m = re.match(r"(\d+)", self.get("strength"))
+        return int(m.group(1)) if m else BORN
 
     def globs(self):
         m = re.search(r"only in ([^;]+)", self.get("applies"))
@@ -77,22 +104,97 @@ class Entry:
     def everywhere(self):
         return not self.globs() and not self.task_words()
 
-    def broken(self):
-        m = re.match(r"(\d+)", self.get("broken"))
-        return int(m.group(1)) if m else 0
+    def events(self, kind):
+        return [h for h in self.hist if re.match(r"\S+ " + kind + r"\b", h)]
+
+    def weak(self):
+        return self.strength <= FADING
+
+    def superseded(self):
+        """Contradicted by a newer entry and too weak to argue: kept for the record, not brought up."""
+        return bool(self.get("contradicted")) and self.strength < CONFIRMED
+
+    def last_event_date(self):
+        dates = [h[:10] for h in self.hist if re.match(r"\d{4}-\d\d-\d\d", h)] + [self.get("used")[:10], self.get("when")[:10]]
+        return max([d for d in dates if re.match(r"\d{4}-\d\d-\d\d$", d)] or [TODAY])
+
+    def refresh_state(self):
+        if not self.active:
+            return
+        s, n = self.strength, len(self.events("confirmed"))
+        if s >= ENFORCED:
+            st = "enforced" + (" (blocks " + self.get("watch") + ")" if self.get("watch") else " (stated; names no action to block)")
+        elif s <= FADING:
+            why = "set aside: contradicted " + self.get("contradicted") if self.get("contradicted") else \
+                  "its code is gone" if self.events("code gone") and not self.events("moved") else \
+                  "not used or confirmed since " + self.last_up_date()
+            st = "fading (" + why + ")" + ("" if self.get("contradicted") else ": asked about, not applied silently")
+        elif n:
+            st = f"confirmed ({n} time{'s' if n != 1 else ''})"
+        else:
+            st = "heard once"
+        self.d["state"] = st
+
+    def last_up_date(self):
+        ups = [h[:10] for h in self.hist if re.match(r"\S+ (born|confirmed|complaint|broken|moved)\b", h)]
+        return max(ups) if ups else self.get("when")[:10] or TODAY
+
+    def move(self, delta, what, to=None):
+        """Changes strength and writes down what moved it."""
+        old = self.strength
+        new = to if to is not None else max(0, min(TOP, old + delta))
+        was = self.get("state").split(" (")[0].split(":")[0]
+        self.d["strength"] = f"{new} of {TOP}"
+        self.hist.append(f"{TODAY} {what}")
+        self.refresh_state()
+        now = self.get("state").split(" (")[0].split(":")[0]
+        tail = f"{old} -> {new}" if new != old else f"strength {new}"
+        self.hist[-1] += f" ({tail}{', now ' + now if now != was and was else ''})"
+        self.save()
+
+    def note(self, what):
+        line = f"{TODAY} {what}"
+        if not self.hist or self.hist[-1] != line:
+            self.hist.append(line)
+            self.save()
+
+    def touch(self):
+        if self.get("used") != TODAY:
+            self.d["used"] = TODAY
+            self.save()
+
+    def tag(self):
+        s = self.strength
+        if s >= ENFORCED:
+            return "enforced" + (", blocks" if self.get("watch") else "")
+        if s <= FADING:
+            return "weak"
+        n = len(self.events("confirmed"))
+        return f"confirmed {n}x" if n else "said once, not confirmed"
 
     def line(self):
-        """One line for Claude: the rule, then why and from whom."""
-        s = self.get("rule")
+        """One line for Claude: the rule, then why, from whom, and how sure it is."""
         tail = [x for x in (self.get("why") and "why: " + self.get("why"),
                             "from " + self.get("who") + (", " + self.get("when") if self.get("when") else ""),
+                            self.tag(),
                             self.get("ends") not in ("", "never") and "ends " + self.get("ends")) if x]
-        return f"- [{self.id}] {s} ({'; '.join(tail)})"
+        return f"- [{self.id}] {self.get('rule')} ({'; '.join(tail)})"
+
+    def ask_line(self):
+        age = days_since(self.last_up_date())
+        ago = f"{age // 7} weeks ago" if age >= 14 else f"{age} days ago"
+        why = ("a newer entry contradicts it (" + self.get("contradicted") + ")" if self.get("contradicted")
+               else "the code it names is gone" if self.events("code gone") and not self.events("moved")
+               else f"last said or confirmed {ago}, by {self.get('who')}, and not used since")
+        return (f"- [{self.id}] \"{self.get('rule')}\" (why: {self.get('why')}; from {self.get('who')}, {self.get('when')}). "
+                f"WEAK: {why}. Ask the person whether it still holds; if yes: nsit confirm {self.id}; "
+                f"if no: nsit end {self.id} --because \"...\".")
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         body = "\n".join(f"{k}: {self.d[k]}" for k in FIELDS if self.d.get(k))
-        self.path.write_text(f"# {self.title}\n\n{body}\n")
+        hist = "\n".join("- " + h for h in self.hist)
+        self.path.write_text(f"# {self.title}\n\n{body}\n\nhistory:\n{hist}\n")
 
 
 def load(include_ended=False):
@@ -100,16 +202,22 @@ def load(include_ended=False):
     dirs = [STORE] + ([STORE / "ended"] if include_ended else [])
     for d in dirs:
         for f in sorted(d.glob("*.md")) if d.is_dir() else []:
-            title, data = f.stem, {}
+            title, data, hist, in_hist = f.stem, {}, [], False
             for ln in f.read_text(errors="replace").splitlines():
                 if ln.startswith("# "):
                     title = ln[2:].strip()
+                elif ln.strip() == "history:":
+                    in_hist = True
+                elif in_hist and ln.startswith("- "):
+                    hist.append(ln[2:].strip())
                 else:
                     m = re.match(r"([a-z]+):\s*(.*)", ln)
                     if m and m.group(1) in FIELDS:
                         data[m.group(1)] = m.group(2).strip()
+                    elif m and m.group(1) == "status":  # entries written before states existed
+                        data["state"] = "ended" + m.group(2)[5:] if m.group(2).startswith("ended") else "heard once"
             if data.get("rule") or data.get("watch"):
-                out.append(Entry(f, title, data))
+                out.append(Entry(f, title, data, hist))
     return out
 
 
@@ -189,9 +297,17 @@ def paths_in(text):
     return out
 
 
+def stem(w):
+    cut = re.sub(r"(ings?|ed|es|s)$", "", w)
+    w = cut if len(cut) >= 3 else w
+    return w[:-1] if len(w) > 3 and w[-1] == w[-2] else w
+
+
 def words_hit(words, text):
-    text = (text or "").lower()
-    return any(re.search(r"\b" + re.escape(w) + r"(s|es|ing|ed)?\b", text) for w in words)
+    """A task keyword hits when every word of it is in the text, endings aside (logging ~ logs, migration ~ migrations)."""
+    have = {stem(t) for t in re.findall(r"[a-z0-9]+", (text or "").lower())}
+    near = lambda k: k in have or (len(k) >= 4 and any(h.startswith(k) for h in have))  # export ~ exporter
+    return any(all(near(stem(t)) for t in re.findall(r"[a-z0-9]+", w.lower())) for w in words if w.strip())
 
 
 def similar(a, b):
@@ -255,8 +371,17 @@ def branch_merged(b):
     return bool(git("log", "--merges", "-n", "1", "--format=%H", "--grep", f"branch '{b}'"))
 
 
+def end(e, why):
+    e.d["state"] = f"ended {TODAY}: {why}"
+    e.hist.append(f"{TODAY} ended: {why}")
+    e.save()
+    (STORE / "ended").mkdir(parents=True, exist_ok=True)
+    e.path.rename(STORE / "ended" / e.path.name)
+
+
 def sweep():
-    """Ends entries whose condition is met; returns (ended notes, stale notes)."""
+    """Start of a session: end what is over, let unused entries fade, weaken what points at missing code.
+    Returns (ended notes, stale notes)."""
     ended, stale = [], []
     for e in load():
         if not e.active:
@@ -270,22 +395,39 @@ def sweep():
         if m and TODAY >= m.group(1):
             why = f"its end date {m.group(1)} has come"
         if why:
-            e.d["status"] = f"ended {TODAY}: {why}"
-            e.save()
-            (STORE / "ended").mkdir(parents=True, exist_ok=True)
-            e.path.rename(STORE / "ended" / e.path.name)
+            end(e, why)
             ended.append(f"- [{e.id}] \"{e.get('rule')}\" has ENDED: {why}. It no longer applies; do not follow it.")
             continue
+        # fading: one step for every 3 weeks without use or confirmation, 6 weeks once it was confirmed or is a hold
+        slow = e.events("confirmed") or e.get("ends") not in ("", "never")
+        idle, period = days_since(e.last_event_date()), 42 if slow else 21
+        if idle >= period and e.strength > 0:
+            e.move(-(idle // period), f"faded: not used or confirmed for {idle} days")
         named = [g.split("*")[0].rstrip("/") for g in e.globs()]
         named += [p for p in re.findall(r"[\w.-]+(?:/[\w.-]+)+\.\w{1,5}", e.get("rule")) if p not in named]
         for base in named:
             if base and not (ROOT / base).exists() and git("log", "-1", "--format=%H", "--", base):
-                new = renamed_to(base)
-                hint = f" Git shows it was moved to {new}." if new else ""
-                stale.append(f"- [{e.id}] \"{e.get('rule')}\" names {base}, which no longer exists.{hint} "
-                             f"Tell the person this rule has gone stale and ask whether it follows the code "
-                             f"(then run: nsit move {e.id} --to {new or '<new path>'}) or should end (nsit end {e.id} --because ...).")
+                new = renamed_to(base) or moved_dir(base)
+                if not any(base in h for h in e.events("code gone")):
+                    e.move(-2, f"code gone: {base} no longer exists" + (f", git shows it moved to {new}" if new else ""))
+                hint = f" Git shows it moved to {new}." if new else ""
+                stale.append(f"- [{e.id}] \"{e.get('rule')}\" (from {e.get('who')}) names {base}, which no longer exists.{hint} "
+                             f"It was weakened and blocks nothing there now. Tell the person and ask whether the rule "
+                             f"follows the code (then: nsit move {e.id} --to {new or '<new path>'}) or is over "
+                             f"(then: nsit end {e.id} --because \"...\").")
     return ended, stale
+
+
+def moved_dir(old):
+    """A folder that moved: where git says its files went."""
+    log = git("log", "-M", "--diff-filter=R", "--name-status", "--format=", "-n", "200")
+    for ln in log.splitlines():
+        parts = ln.split("\t")
+        if len(parts) == 3 and parts[1].startswith(old.rstrip("/") + "/"):
+            rest = parts[1][len(old.rstrip("/")):]
+            if parts[2].endswith(rest):
+                return parts[2][:-len(rest)]
+    return ""
 
 
 def temporary():
@@ -293,6 +435,10 @@ def temporary():
 
 
 # ---------------------------------------------------------------- commands
+
+HOLD = re.compile(r"(?i)\b(leave .* alone|don'?t (touch|edit|change|modify)|do not (touch|edit|change|modify)|hands off|"
+                  r"frozen|freeze|no edits|stay out of|keep out of)\b")
+
 
 def cmd_add(a):
     text = " ".join(str(x) for x in (a.rule, a.why, a.who, a.ends, a.paths, a.task, a.replaces, a.line) if x)
@@ -302,14 +448,22 @@ def cmd_add(a):
                  "(for example 'STRIPE_KEY in .env') and add the entry again without the value.")
     if a.replaces:
         return replace_line(a)
+    old = find(a.contradicts) if a.contradicts else None
+    written = ""
     for name, i, ln in instruction_lines():
-        if similar(a.rule, ln) >= 0.6:
+        if similar(a.rule, ln) >= 0.6 and (a.broken or a.block_command or a.block_edits):
+            # the rule is already written, and it was broken: do not copy it as a new rule, guard the written line
+            written = f"{name} line {i}"
+            a.rule, a.kind = ln.lstrip("-* ").strip(), "guard"
+            a.source = f"a complaint that {written} was broken"
+        elif similar(a.rule, ln) >= 0.6:
             sys.exit(f"NOT KEPT: {name} line {i} already says this: \"{ln}\". Nothing to add. If the remark changes "
                      f"that line, run add again with --replaces \"<a few words of the old line>\" --line \"<the new line>\".")
     for e in load():
-        if e.get("rule") and similar(a.rule, e.get("rule")) >= 0.6:
-            sys.exit(f"NOT KEPT: entry [{e.id}] already says this: \"{e.get('rule')}\". Nothing to add. "
-                     f"To change it, end it (nsit end {e.id} --because ...) and add the new one.")
+        if e.get("rule") and similar(a.rule, e.get("rule")) >= 0.6 and e is not old and not (old and e.id == old.id):
+            sys.exit(f"NOT KEPT: entry [{e.id}] is very close: \"{e.get('rule')}\". If the person just repeated or confirmed "
+                     f"it, run: nsit confirm {e.id}   If they complained it was broken: nsit complain {e.id}   If the new "
+                     f"remark changes or contradicts it, run add again with --contradicts {e.id}")
     learned = "Claude, who found it out when a command failed"
     source = "a command that failed" if a.kind == "lesson" and a.source == "a remark in a session" else a.source
     applies = []
@@ -317,25 +471,81 @@ def cmd_add(a):
         applies.append("only in " + ", ".join(p.strip() for p in a.paths.split(",")))
     if a.task:
         applies.append("only for tasks about " + ", ".join(t.strip() for t in a.task.split(",")))
+    watch = "commands matching " + a.block_command if a.block_command else "edits to " + a.block_edits if a.block_edits else ""
+    hold = a.kind != "lesson" and a.paths and not watch and (a.hold or HOLD.search(a.rule))
+    if hold:
+        watch = "edits to " + ", ".join(p.strip() for p in a.paths.split(","))
+    who = a.who or (learned if a.kind == "lesson" else git_user())
     e = new_entry(a.title or a.rule, {
-        "rule": a.rule, "why": a.why, "who": a.who or (learned if a.kind == "lesson" else git_user()),
-        "when": a.when or TODAY, "kind": a.kind,
-        "applies": "; ".join(applies) or "everywhere", "ends": a.ends or "never", "status": "active",
-        "watch": watch_text(a), "broken": broken_text(a.broken) if a.broken else "",
+        "rule": a.rule, "why": a.why, "who": who, "when": a.when or TODAY, "kind": "hold" if hold else a.kind + (f" of {written} (the rule lives there; this entry makes it block)" if written else ""),
+        "applies": "; ".join(applies) or "everywhere", "ends": a.ends or "never", "watch": watch,
         "recorded": f"{TODAY} in a session of {git_user()}, from {source}"})
-    print(f"Kept as [{e.id}] in {e.path.relative_to(ROOT)}")
+    if hold:
+        e.move(0, "born: a hold, so it blocks from the first attempt", to=ENFORCED)
+    elif a.kind == "lesson":
+        e.move(0, "born: learned from a command that failed, then one that worked", to=BORN + 1)
+    else:
+        e.move(0, f"born: heard once, from {who}", to=BORN)
+    if a.broken:
+        e.move(3 * a.broken, f"complaint: the person says it was already broken {a.broken} time{'s' if a.broken != 1 else ''}")
+    print(f"Kept as [{e.id}] in {e.path.relative_to(ROOT)}: {e.get('state')}, strength {e.get('strength')}.")
+    if a.broken and not watch:
+        print("It names no action, so it cannot block. To make it block, end it and add it again with "
+              "--block-command '<regex>' or --block-edits '<glob>'.")
+    if old:
+        contradict(old, e)
+    else:
+        near = [o for o in load() if o.id != e.id and o.get("rule") and not o.superseded()
+                and (similar(a.rule, o.get("rule")) >= 0.3 or (o.get("applies") == e.get("applies") and not e.everywhere()))]
+        if near:
+            print("Related entries. If the new one contradicts one of them, run: nsit contradict <old id> --by " + e.id)
+            for o in near[:5]:
+                print("  " + o.line())
 
 
-def watch_text(a):
-    if getattr(a, "block_command", None):
-        return "commands matching " + a.block_command
-    if getattr(a, "block_edits", None):
-        return "edits to " + a.block_edits
-    return ""
+def contradict(old, new):
+    old.d["contradicted"] = f"by [{new.id}] on {TODAY}"
+    old.move(-2, f"contradicted: by the newer entry [{new.id}] (\"{new.get('rule')}\")")
+    if old.strength >= CONFIRMED:
+        print(f"[{old.id}] is still strong ({old.get('state')}), so both are kept and neither wins by itself: ask the person "
+              f"which one holds, then end the other (nsit end <id> --because \"...\").")
+    else:
+        print(f"[{old.id}] was weak and is now set aside: the newer entry is the one to follow. It is kept for the record, "
+              f"not deleted, and is told when someone asks what used to hold.")
 
 
-def broken_text(n):
-    return f"{n} time{'s' if n != 1 else ''} (last {TODAY})"
+def cmd_contradict(a):
+    contradict(find(a.id), find(a.by))
+
+
+def cmd_confirm(a):
+    e = find(a.id)
+    if any(h.startswith(TODAY + " confirmed") for h in e.hist):
+        print(f"[{e.id}] was already confirmed today; counted once. {e.get('state')}, strength {e.get('strength')}.")
+        return
+    if e.get("contradicted"):
+        e.d.pop("contradicted")
+    note = a.note or "the person repeated or confirmed it"
+    e.move(0, f"confirmed: {note}", to=max(e.strength + 1, CONFIRMED) if e.strength < TOP else TOP)
+    print(f"[{e.id}] is now {e.get('state')}, strength {e.get('strength')}.")
+
+
+def cmd_complain(a):
+    e = find(a.id)
+    e.move(3 * a.times, f"complaint: the person says it was broken{' ' + str(a.times) + ' times' if a.times != 1 else ''}"
+           + (f" ({a.note})" if a.note else ""))
+    print(f"[{e.id}] is now {e.get('state')}, strength {e.get('strength')}."
+          + ("" if e.get("watch") else " It names no action, so it cannot block; add one with: nsit watch "
+             + e.id + " --block-command '<regex>' or --block-edits '<glob>'."))
+
+
+def cmd_watch(a):
+    e = find(a.id)
+    e.d["watch"] = "commands matching " + a.block_command if a.block_command else "edits to " + a.block_edits
+    e.refresh_state()
+    e.note("watch: it now names an action (" + e.d["watch"] + ")")
+    e.save()
+    print(f"[{e.id}] watches {e.d['watch']}. {e.get('state')}.")
 
 
 def new_entry(title, data):
@@ -346,9 +556,7 @@ def new_entry(title, data):
     while path.exists() or (STORE / "ended" / path.name).exists():
         n += 1
         path = STORE / f"{base}-{n}.md"
-    e = Entry(path, title, {k: re.sub(r"\s+", " ", str(v)).strip() for k, v in data.items() if v})
-    e.save()
-    return e
+    return Entry(path, title, {k: re.sub(r"\s+", " ", str(v)).strip() for k, v in data.items() if v})
 
 
 def replace_line(a):
@@ -361,14 +569,15 @@ def replace_line(a):
     name, i, old = hits[0]
     f = ROOT / name
     lines = f.read_text().splitlines(keepends=True)
-    raw = lines[i - 1]
-    lead = re.match(r"\s*([-*]\s+|\d+\.\s+)?", raw).group(0)
+    lead = re.match(r"\s*([-*]\s+|\d+\.\s+)?", lines[i - 1]).group(0)
     lines[i - 1] = lead + re.sub(r"^\s*([-*]\s+|\d+\.\s+)", "", a.line.strip()) + "\n"
     f.write_text("".join(lines))
+    who = a.who or git_user()
     e = new_entry("Changed in " + name + ": " + (a.title or a.line), {
-        "rule": f"see {name} line {i} (the line was replaced, not added to)", "why": a.why, "who": a.who or git_user(),
-        "when": a.when or TODAY, "kind": "change", "applies": "everywhere", "ends": "never",
-        "status": "active (lives in " + name + ")", "recorded": f"{TODAY} in a session of {git_user()}, from {a.source}"})
+        "rule": f"see {name} line {i} (the line was replaced, not added to)", "why": a.why, "who": who,
+        "when": a.when or TODAY, "kind": "change", "applies": "everywhere (it lives in " + name + ")", "ends": "never",
+        "recorded": f"{TODAY} in a session of {git_user()}, from {a.source}"})
+    e.move(0, f"born: {who} changed a written line; it read \"{old.lstrip('-* ')}\"", to=CONFIRMED)
     print(f"Replaced {name} line {i}. Reason and author kept as [{e.id}]. Do not add the rule anywhere else.")
 
 
@@ -380,44 +589,69 @@ def cmd_list(a):
     es = load(include_ended=a.all)
     if not es:
         print("Nothing kept yet.")
-    for e in es:
-        scope = e.get("applies") or "everywhere"
-        print(f"{e.line()} [applies: {scope}] [status: {e.get('status')}]" + (f" [broken: {e.get('broken')}]" if e.get("broken") else ""))
+    for e in sorted(es, key=lambda e: -e.strength if e.active else 1):
+        print(f"{e.line()} [applies: {e.get('applies')}] [state: {e.get('state')}; strength {e.get('strength')}]")
 
 
-def find(eid):
-    for e in load():
-        if e.id == eid.strip("[]"):
+def find(eid, ended=False):
+    eid = eid.strip("[]")
+    for e in load(include_ended=ended):
+        if e.id == eid:
             return e
-    sys.exit(f"No active entry [{eid}]. Run: nsit list")
+    sys.exit(f"No {'' if ended else 'active '}entry [{eid}]. Run: nsit list{' --all' if ended else ''}")
 
 
 def cmd_end(a):
     e = find(a.id)
-    e.d["status"] = f"ended {TODAY}: {a.because}"
-    e.save()
-    (STORE / "ended").mkdir(parents=True, exist_ok=True)
-    e.path.rename(STORE / "ended" / e.path.name)
+    end(e, a.because)
     print(f"Ended [{e.id}]. It is kept in .claude/memory/ended/ for the record and no longer brought up.")
 
 
 def cmd_move(a):
     e = find(a.id)
-    old = e.get("applies")
-    e.d["applies"] = "only in " + ", ".join(p.strip() for p in a.to.split(","))
+    old, new = e.get("applies"), [p.strip() for p in a.to.split(",")]
+    olds = e.globs()
+    e.d["applies"] = "only in " + ", ".join(n if "*" in n or not (ROOT / n).is_dir() else n.rstrip("/") + "/**" for n in new)
+    for o in olds:
+        base = o.split("*")[0].rstrip("/")
+        if a.rule:
+            break
+        e.d["rule"] = e.d["rule"].replace(base, new[0].split("*")[0].rstrip("/"))
     if a.rule:
         e.d["rule"] = a.rule
-    else:
-        for g in re.findall(r"only in ([^;]+)", old):
-            for p in g.split(","):
-                e.d["rule"] = e.d["rule"].replace(p.strip(), a.to.split(",")[0].strip())
+    if len(e.d["rule"]) <= 70:
+        e.title = e.d["rule"].rstrip(".")
     if e.get("watch").startswith("edits to "):
-        e.d["watch"] = "edits to " + a.to.split(",")[0].strip()
-    e.d["recorded"] = e.get("recorded") + f"; moved {TODAY} from '{old}' because the code moved"
-    e.save()
-    print(f"[{e.id}] now applies {e.d['applies']}.")
+        e.d["watch"] = "edits to " + ", ".join(e.globs())
+    e.move(2, f"moved: the person said the rule follows the code, from '{old}' to '{e.d['applies']}'")
+    print(f"[{e.id}] now applies {e.d['applies']}: {e.get('state')}, strength {e.get('strength')}.")
 
 
+def cmd_life(a):
+    """The life of one entry, for a person: when it was born, what moved it, when it blocked, why it faded."""
+    e = find(a.id, ended=True)
+    print(e.title)
+    print(f"  {e.path.relative_to(ROOT)}")
+    print(f"  rule: {e.get('rule')}\n  why:  {e.get('why')}\n  who:  {e.get('who')}, {e.get('when')}\n  applies: {e.get('applies')}; ends: {e.get('ends')}\n")
+    s = 0
+    for h in e.hist:
+        m = re.match(r"(\S+) ([a-z ]+?): (.*?)(?: \((?:(\d+) -> (\d+)|strength (\d+))(?:, now ([a-z ]+))?\))?$", h)
+        if not m:
+            print("  " + h)
+            continue
+        date, ev, what, a_, b_, only, now = m.groups()
+        if b_ or only:
+            s = int(b_ or only)
+        arrow = f"{a_} -> {b_}" if b_ else f"     {s}"
+        mark = "^" if b_ and int(b_) > int(a_) else "v" if b_ else " "
+        print(f"  {date}  {ev:<12} {mark} {arrow:>6}  {'#' * s:<9}  {what}{'  => ' + now if now else ''}")
+    print(f"\n  now: {e.get('state')}; strength {e.get('strength')}")
+    use = ("it is over: kept for the record, never brought up" if not e.active
+           else "set aside for a newer entry; told only when someone asks what used to hold" if e.superseded()
+           else "asked about, never applied silently, blocks nothing" if e.weak()
+           else "stated where it applies, and its action is blocked" if e.strength >= ENFORCED and e.get("watch")
+           else "stated where it applies" + (", marked as said once" if not e.events("confirmed") and e.strength < CONFIRMED else ""))
+    print(f"  so:  {use}")
 # ---------------------------------------------------------------- hooks
 
 HOWTO = """Project memory (never-say-it-twice plugin). Entries are plain-text files in .claude/memory/. Today is {today}; the person at the keyboard is {user}.
@@ -429,18 +663,32 @@ KEEP what a later session will need, with the Bash tool, BEFORE you end your rep
     --paths "api/**"             it is about a folder or file: brought up only there
     --task "migration, schema"   it is about a kind of work: words a future request for that work would contain
     --ends "when branch redesign is merged" | "on 2026-01-15"     it is temporary
+    --hold                       "leave these --paths alone (until --ends)": edits there are blocked from the first attempt
     --kind decision|rule|lesson  lesson = learned from a failure; give it --paths or --task
     --block-command '<regex>' | --block-edits '<glob>'   a "never do X" about a concrete command or files
-    --broken N                   with a block option: the person says it has already been broken N times
+    --broken N                   the person says it has already been broken N times
+    --contradicts <id>           the remark changes or reverses an entry you were shown
     --replaces "<words of an outdated line in CLAUDE.md>" --line "<its new text>"   the remark changes a written line: replace it, never add a contradicting one
 
-Rules: scope it as narrowly as the person did (omit --paths/--task only if it holds everywhere). Do not keep one-off requests. Do not keep what CLAUDE.md or an entry already says. NEVER put a secret value (key, token, password, .env value) in an entry or in CLAUDE.md: name the variable instead. Other commands: nsit end <id> --because "...", nsit move <id> --to <new path>, nsit list [--all]. Entries that apply to your work are shown to you by themselves, at the moment they apply: do not run nsit list or read .claude/memory/ unless the person asks what is kept.
+Entries are not equally sure, and each one shown to you says how sure it is:
+  nsit confirm <id>    the person repeats, confirms or answers "yes, still true" to an entry
+  nsit complain <id>   the person complains an entry was broken (it gets stronger; strong entries block)
+  nsit end <id> --because "..."     the person says it is over or was wrong
+  nsit move <id> --to <new path>    the code an entry names has moved and the person says the rule follows it
+Do not add an entry again to strengthen it: confirm it.
+If the person complains that a rule WRITTEN IN CLAUDE.md was broken, that rule has no entry yet. Give it one that guards it: nsit add --rule "<the written line>" --why "<its reason>" --block-edits '<glob>' (or --block-command '<regex>') --broken <times it was broken>. From then on the action is blocked.
 
-USE the entries you are shown: follow them, and when one shapes what you do or answer, say so with whose rule it is, since when, and why. If a request goes against an active entry (for example editing a file that is on hold), do not do that part: say which entry stops you and why, and what would lift it. If you can verify yourself that a temporary entry's end condition is met, end it and go ahead."""
+Rules: scope it as narrowly as the person did (omit --paths/--task only if it holds everywhere). Do not keep one-off requests. Do not keep what CLAUDE.md or an entry already says. NEVER put a secret value (key, token, password, .env value) in an entry or in CLAUDE.md: name the variable instead. To make a rule stick, keep it here: do not add permission rules to .claude/settings files and do not write the rule into CLAUDE.md yourself. Entries that apply to your work are shown to you by themselves, at the moment they apply: do not run nsit list or read .claude/memory/ unless the person asks what is kept (nsit list --all, nsit life <id>).
+
+USE the entries you are shown according to how sure they are:
+- enforced, confirmed, or said once: follow it, and when it shapes what you do or answer, say whose rule it is, since when, and why. For "said once", add that it was said once.
+- WEAK (listed under ASK): do not apply it silently and do not ignore it silently. If it bears on the request, do the rest of the work and ask the person in your reply, in one line, whether it still holds.
+- If a request goes against an enforced or confirmed entry (for example editing a file on hold), do not do that part: say which entry stops you and why, and what would lift it. If you can verify yourself that a temporary entry's end condition is met, end it and go ahead."""
 
 CUES = re.compile(r"\b(decided|decision|insist\w*|agreed|from now on|whenever|always|never|don'?t|do not|until|"
                   r"remember|heads[- ]up|by the way|for the record|rule|because|must|go with|just so you know|leave)\b", re.I)
-ASKS_RULES = re.compile(r"\b(rules?|decisions?|decided|conventions?|agreed|standing|who (set|decided|said)|why do we)\b", re.I)
+ASKS_RULES = re.compile(r"\b(rules?|decisions?|decided|conventions?|agreed|standing|who (set|decided|said|wanted)|why do we|"
+                        r"did (we|it|this|\w+ \w+) ever|used to|what replaced|replaced|history of|what is kept|memory)\b", re.I)
 
 
 def state_file(sid):
@@ -474,12 +722,27 @@ def out(event, context=None, deny=None):
     sys.exit(0)
 
 
+def blocks(lines, title):
+    return [title + "\n" + "\n".join(lines)] if lines else []
+
+
+def present(entries):
+    """Entries for Claude, by how sure they are: strong ones stated, weak ones to ask about, conflicts to raise."""
+    live = [e for e in entries if e.active and e.get("rule") and not e.superseded()]
+    clash = [e for e in live if e.get("contradicted")]
+    strong = [e for e in live if not e.weak() and e not in clash]
+    weak = [e for e in live if e.weak() and e not in clash]
+    return (blocks([e.line() for e in strong], "Entries that apply (follow them; say whose rule and why when one shapes your work):")
+            + blocks([e.ask_line() for e in weak], "ASK, do not assume. These are weak; do not apply or ignore them silently:")
+            + blocks([f"{e.line()} CONFLICT: contradicted {e.get('contradicted')} but still strong. Ask the person which one holds."
+                      for e in clash], "Conflicts between entries:"))
+
+
 def hook_session_start(ev):
     ended, stale = sweep()
     parts = [HOWTO.format(today=TODAY, user=git_user())]
     standing = [e for e in load() if e.active and e.everywhere() and e.get("rule") and e.get("kind") != "change"]
-    if standing:
-        parts.append("Standing entries (they apply everywhere in this project):\n" + "\n".join(e.line() for e in standing))
+    parts += present(standing)
     if ended:
         parts.append("Ended since last session (tell the person if it touches their request):\n" + "\n".join(ended))
     temp = temporary()
@@ -507,19 +770,25 @@ def hook_prompt(ev):
     prompt = ev.get("prompt") or ""
     parts = []
     if ASKS_RULES.search(prompt):
-        hits = [e for e in load() if e.active and e.get("rule")]
+        everything = load(include_ended=True)
+        hits = [e for e in everything if e.get("rule")]
         if hits:
-            parts.append("Everything kept for this project (nsit list), with its scope:\n" + "\n".join(
-                f"{e.line()} [applies: {e.get('applies')}]" for e in hits))
+            parts.append("Everything kept for this project, with scope, state and strength (the person asks about it; "
+                         "tell ended and set-aside entries as past, with what replaced them):\n" + "\n".join(
+                f"{e.line()} [applies: {e.get('applies')}] [state: {e.get('state')}; strength {e.get('strength')}]"
+                + (f" [contradicted {e.get('contradicted')}]" if e.get("contradicted") else "") for e in hits))
     else:
         hits = scoped_for(paths_in(prompt), prompt)
-        if hits:
-            parts.append("Entries that apply to this request (kept for exactly this place or kind of work):\n" + "\n".join(e.line() for e in hits))
+        for e in hits:
+            e.touch()
+        parts += present(hits)
     shown(ev.get("session_id"), [e.id for e in hits])
     if CUES.search(prompt):
         parts.append("If this message states a decision, a rule, a temporary hold or a change to a written rule, keep it "
-                     "with nsit add before you end your reply (scoped, with who and why). If it only repeats what "
-                     "CLAUDE.md or an entry already says, add nothing.")
+                     "with nsit add before you end your reply (scoped, with who and why). If it repeats or confirms an "
+                     "entry, nsit confirm it; if it complains one was broken, nsit complain (for a rule written "
+                     "in CLAUDE.md: nsit add with --block-edits or --block-command and --broken, so it blocks); if it "
+                     "reverses one, add with --contradicts. If it only repeats what CLAUDE.md says, add nothing.")
     out("UserPromptSubmit", "\n\n".join(parts))
 
 
@@ -531,8 +800,6 @@ def hook_pre_tool(ev):
     cmd = ti.get("command", "") if tool == "Bash" else ""
     rel = norm(ti.get("file_path") or ti.get("notebook_path") or "") if tool != "Bash" else ""
     if cmd and re.match(r"\s*nsit\b", cmd):
-        if re.match(r"\s*nsit\s+add\b", cmd):
-            shown(sid, ["_kept"])
         out("PreToolUse")
     if tool in ("Edit", "Write", "MultiEdit") and (rel.startswith(".claude/") or Path(rel).name.startswith("CLAUDE")):
         new = " ".join(str(v) for k, v in ti.items() if k in ("content", "new_string")) + json.dumps(ti.get("edits", ""))
@@ -543,37 +810,51 @@ def hook_pre_tool(ev):
     context = []
     for e in load():
         w = e.get("watch")
-        if not e.active or not w:
+        if not e.active or not w or e.superseded():
             continue
-        hit = False
+        hit, what = False, ""
         if w.startswith("commands matching ") and cmd:
+            pat = w[len("commands matching "):]
             try:
-                hit = bool(re.search(w[len("commands matching "):], cmd))
+                hit = bool(re.search(pat, cmd))
             except re.error:
-                hit = w[len("commands matching "):] in cmd
+                hit = pat in cmd
+            what = "a Bash command matching " + pat
         elif w.startswith("edits to "):
-            g = [w[len("edits to "):]]
+            g = [x.strip() for x in w[len("edits to "):].split(",")]
             if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-                hit = glob_hit(g, rel)
+                hit, what = glob_hit(g, rel), f"{tool} of {rel}"
             elif cmd and WRITES.search(cmd):
                 hit = any(glob_hit(g, p) for p in paths_in(cmd))
+                what = "a Bash command writing to " + ", ".join(g)
         if not hit:
             continue
-        n = e.broken()
-        if n >= 1:
+        e.d["used"] = TODAY
+        if e.strength >= ENFORCED:
+            e.note("blocked: " + what)
+            past = len(e.events("broken")) + len(e.events("complaint"))
+            reason = ("it is a hold" if e.get("kind") == "hold" and not past
+                      else "it was already broken or complained about, so it is stopped instead of reminded")
             out("PreToolUse", deny=f"BLOCKED by project memory entry [{e.id}]: {e.get('rule')} Why: {e.get('why')} "
-                f"(from {e.get('who')}, {e.get('when')}). This rule has already been broken {n} time(s), so the action is "
-                f"stopped instead of reminded. Do not try another way around it. Do what the rule says instead, or tell the "
-                f"person it is blocked; only they can lift it (nsit end {e.id} --because ...).")
-        e.d["broken"] = broken_text(n + 1)
-        e.save()
+                f"(from {e.get('who')}, {e.get('when')}; {e.get('state')}). {reason[0].upper() + reason[1:]}. Do not try "
+                f"another way around it. Do what the rule says instead, or tell the person it is blocked and what would lift "
+                f"it" + (f" (it ends {e.get('ends')})" if e.get("ends") not in ("", "never") else "") +
+                f"; only they can end it (nsit end {e.id} --because ...).")
+        if e.weak():
+            context.append(f"This action goes against a WEAK entry [{e.id}]: \"{e.get('rule')}\" (from {e.get('who')}, "
+                           f"{e.get('when')}; {e.get('state')}). It is not blocked and not counted. Tell the person and ask "
+                           f"whether the rule still holds (yes: nsit confirm {e.id}; no: nsit end {e.id} --because ...).")
+            continue
+        e.move(3, "broken: " + what + " was let through with a reminder")
         context.append(f"REMINDER, this action breaks entry [{e.id}]: {e.get('rule')} Why: {e.get('why')} (from {e.get('who')}). "
                        f"It was let through this once and counted. Undo it if you can and tell the person. Next time it is blocked.")
     seen = shown(sid)
     hits = [e for e in scoped_for([rel] if rel else paths_in(cmd), "") if e.id not in seen and e.globs()]
     if hits:
         shown(sid, [e.id for e in hits])
-        context.append("Entries kept for this place:\n" + "\n".join(e.line() for e in hits))
+        for e in hits:
+            e.touch()
+        context += present(hits)
     out("PreToolUse", "\n\n".join(context))
 
 
@@ -598,7 +879,10 @@ def hook_failure(ev):
     if failed and not (looking and not re.search(r"[;&|]", cmd)) and "_failure_note" not in seen:
         shown(sid, ["_failure_note"])
         out(name, "That command looks like it failed. If the cause is how this project works (a needed variable, a step "
-            "that must come first, a different command) rather than a slip, find what works; you will then keep it as a lesson.")
+            "that must come first, a different command) rather than a slip, find what works. Once it works, and before "
+            "you end your reply, keep it so the next session does not fail the same way: nsit add --kind lesson "
+            "--rule \"<what to do, with the exact command>\" --why \"<what fails otherwise>\" --task \"<words a request "
+            "for this work would contain>\" (or --paths <the file whose change needs the step>).")
     if not failed and not looking and "_failure_note" in seen and "_fixed_note" not in seen:
         shown(sid, ["_fixed_note"])
         out(name, "This worked after the earlier failure. If you had to find out something about how this project works "
@@ -635,17 +919,40 @@ def main():
     p.add_argument("--who", default="")
     p.add_argument("--when", default="")
     p.add_argument("--title", default="")
-    p.add_argument("--kind", default="rule", choices=["decision", "rule", "lesson"])
+    p.add_argument("--kind", default="rule", choices=["decision", "rule", "lesson", "guard"])
     p.add_argument("--paths", default="")
     p.add_argument("--task", default="")
     p.add_argument("--ends", default="")
     p.add_argument("--block-command", default="")
     p.add_argument("--block-edits", default="")
     p.add_argument("--broken", type=int, default=0)
+    p.add_argument("--hold", action="store_true")
+    p.add_argument("--contradicts", default="")
     p.add_argument("--replaces", default="")
     p.add_argument("--line", default="")
     p.add_argument("--source", default="a remark in a session")
     p.set_defaults(fn=cmd_add)
+    p = sub.add_parser("confirm", help="the person repeated or confirmed an entry")
+    p.add_argument("id")
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_confirm)
+    p = sub.add_parser("complain", help="the person complained an entry was broken")
+    p.add_argument("id")
+    p.add_argument("--times", type=int, default=1)
+    p.add_argument("--note", default="")
+    p.set_defaults(fn=cmd_complain)
+    p = sub.add_parser("contradict", help="a newer entry contradicts an older one")
+    p.add_argument("id")
+    p.add_argument("--by", required=True)
+    p.set_defaults(fn=cmd_contradict)
+    p = sub.add_parser("watch", help="give an entry an action to block")
+    p.add_argument("id")
+    p.add_argument("--block-command", default="")
+    p.add_argument("--block-edits", default="")
+    p.set_defaults(fn=cmd_watch)
+    p = sub.add_parser("life", help="the life of one entry: born, strengthened, blocked, faded")
+    p.add_argument("id")
+    p.set_defaults(fn=cmd_life)
     p = sub.add_parser("list", help="show what is kept")
     p.add_argument("--all", action="store_true", help="ended entries too")
     p.set_defaults(fn=cmd_list)

@@ -206,7 +206,7 @@ def main():
         args.label = subprocess.run(["git", "-C", str(REPO), "describe", "--always", "--dirty"],
                                     capture_output=True, text=True).stdout.strip() or "unknown"
     scenarios = [s for s in load_scenarios()
-                 if (not args.job or s["job"] in args.job) and (not args.scenario or s["name"] in args.scenario)]
+                 if (not args.job and not args.scenario) or s["job"] in (args.job or []) or s["name"] in (args.scenario or [])]
     if not scenarios:
         sys.exit("No scenario matches.")
     rundir = EXAM / ".runs" / (dt.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
