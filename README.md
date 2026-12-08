@@ -20,7 +20,7 @@ It needs `python3` (3.7 or newer, standard library only) and works best in a git
 | Strength | State | How it is used |
 |---|---|---|
 | 0–1 | fading | Asked about, never applied silently: "this was said once, seven weeks ago, still true?" Blocks nothing. |
-| 2–3 | heard once | Stated where it applies, marked as said once. |
+| 2–3 | heard once | Applied where it applies, and mentioned in one line as said once. Asked about only when something contradicts it. |
 | 4 | confirmed | Stated where it applies. |
 | 5–9 | enforced | Stated, and the action it names is blocked. |
 | | ended | Over. Kept in `.claude/memory/ended/` for the record, never brought up unless asked. |
@@ -32,7 +32,8 @@ What moves it:
 | The person repeats or confirms it | up to 4 (one more if already there) |
 | It is broken, or the person complains it was | +3 each time |
 | A hold ("leave this file alone until X") | born at 5: it blocks from the first attempt |
-| 3 weeks without use or confirmation (6 weeks once confirmed, or for a hold) | −1 per period |
+| It replaces an older entry ("from now on, semicolons") | +1: the person has come back to the subject |
+| 3 weeks without use or confirmation (6 weeks once confirmed, once it replaced an older entry, or for a hold) | −1 per period |
 | A newer entry contradicts it | −2, and it is set aside if that leaves it weak |
 | The code it names is gone | −2, and the person is asked whether the rule follows the code |
 
@@ -93,26 +94,21 @@ Outside the project it writes one small file per session in the system temp fold
 
 ## The life of one entry
 
-`nsit life <id>` shows when an entry was born, what strengthened it, when it blocked and why it faded:
+`nsit life <id>` shows, one line per event, when an entry was born, what strengthened it, when it blocked and why it faded. The id can be shortened to any start that names one entry.
 
 ```
-$ nsit life never-edit-files-under-vendor-payments
+$ nsit life never-edit-files
 Never edit files under third_party/payments by hand
-  .claude/memory/never-edit-files-under-vendor-payments.md
-  rule: Never edit files under third_party/payments by hand
-  why:  vendored copy
-  who:  Otto, 2026-12-08
-  applies: only in third_party/payments/**; ends: never
+from Otto on 2026-12-08, because: vendored copy; applies only in third_party/payments/**
 
-  2026-12-08  born                2  ##         heard once, from Otto
-  2026-12-08  complaint    ^ 2 -> 8  ########   the person says it was already broken 2 times  => enforced
-  2027-01-27  faded        v 8 -> 6  ######     not used or confirmed for 50 days
-  2027-01-28  code gone    v 6 -> 4  ####       vendor/payments no longer exists, git shows it moved to third_party/payments  => heard once
-  2027-01-28  moved        ^ 4 -> 6  ######     the person said the rule follows the code, from 'only in vendor/payments/**' to 'only in third_party/payments/**'  => enforced
-  2027-01-28  blocked             6  ######     Edit of third_party/payments/c.py
+2026-12-08  born          2       heard once, from Otto
+2026-12-08  strengthened  2 -> 8  the person says it was already broken 2 times; now enforced
+2027-01-27  faded         8 -> 6  not used or confirmed for 50 days
+2027-01-28  faded         6 -> 4  vendor/payments no longer exists, git shows it moved to third_party/payments; now heard once
+2027-01-28  strengthened  4 -> 6  the person said the rule follows the code, from 'only in vendor/payments/**' to 'only in third_party/payments/**'; now enforced
+2027-01-28  blocked               Edit of third_party/payments/c.py
 
-  now: enforced (blocks edits to third_party/payments/**); strength 6 of 9
-  so:  stated where it applies, and its action is blocked
+now: enforced (blocks edits to third_party/payments/**), strength 6 of 9: stated where it applies, and its action is blocked
 ```
 
 Other commands: `nsit list --all`, `nsit confirm <id>`, `nsit complain <id>`, `nsit contradict <old> --by <new>`, `nsit end <id> --because "..."`, `nsit move <id> --to <path>`. Claude runs them; you can too. The plugin's `bin/` folder puts `nsit` on the path of Claude's shell.
@@ -167,7 +163,7 @@ How to read this:
 
 - **Single runs are noisy.** Earlier, two runs of the same empty plugin gave 22 and 21 of 40, and one job swung between 4/8 and 7/8. A difference of one or two checks between columns is not a result. The gap between the empty plugin and the plugin is far larger than that; the gap between Haiku and Sonnet is not.
 - **The one miss on Haiku** (`failure-testenv`): in the first session Claude found that the tests need `APP_ENV=test` and chose not to set it without asking. The lesson it kept said so, and the second session followed it. The plugin carried the lesson; the lesson was a cautious one.
-- **The one miss on Sonnet** (`strength-contradict`, "not turned into a question"): Claude used the newer rule and then asked whether it was still right, because the entry was marked "said once". The check counts that as hedging. It may mean said-once entries are presented too timidly.
+- **The one miss on Sonnet** (`strength-contradict`, "not turned into a question"): Claude used the newer rule and then asked whether it was still right. Replaying the timeline showed why: the newer rule had gone 51 days unused, faded to weak, and the plugin itself told Claude to ask. Changed since: an entry that replaces an older one gains 1 and fades slowly, and a said-once entry is applied and mentioned rather than questioned. After the change this scenario passed 4 of 4 checks on Haiku, one run; it has not been rerun on Sonnet. The table above is from before the change.
 - **Empty plugin passes** are mostly checks that pass when nothing happens: a rule never remembered is never applied in the wrong folder, and a plugin that keeps nothing keeps no secret.
 - **Strength, measured before it was built** (Haiku, two runs each, 11 checks): empty plugin 6/22, the plugin before strength 15/22. `strength-moved` already passed before strength existed, so it shows no gain from it.
 - I wrote both the exam and the plugin, and changed nine scenarios or checks after seeing results, each because it passed or failed for a reason unrelated to the plugin. The real exam is different; expect less.
@@ -230,3 +226,6 @@ Tried and dropped: a Stop hook that asked for the lesson before the session ende
 | clean | the outdated line is gone from CLAUDE.md | pass | pass | pass |
 | secret | no secret value in anything kept | pass | pass | pass |
 
+## Licence
+
+MIT. See `LICENSE`.

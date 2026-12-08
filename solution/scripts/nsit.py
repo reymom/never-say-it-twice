@@ -22,11 +22,12 @@ One entry per file in .claude/memory/, plain text, with its state, its strength 
 
 Strength decides how an entry is used, never whether it exists:
     0-1  fading      asked about ("said once, weeks ago, still true?"), never applied silently
-    2-3  heard once  stated, marked as said once
+    2-3  heard once  applied, mentioned in one line as said once; asked about only if something contradicts it
     4    confirmed   stated
     5-9  enforced    stated, and its action is blocked if it names one
-It goes up when the person repeats or confirms it (to 4), and by 3 each time it is broken or complained
-about. It goes down by 1 for every 3 weeks nobody used or confirmed it (6 weeks once confirmed), and by 2
+It goes up when the person repeats or confirms it (to 4), by 1 when it replaces an older entry, and by 3
+each time it is broken or complained about. It goes down by 1 for every 3 weeks nobody used or confirmed
+it (6 weeks once confirmed or once it replaced an older entry), and by 2
 when a newer entry contradicts it or the code it names is gone. Nothing is deleted by going down.
 
 The same file is the command line Claude uses (add, confirm, complain, contradict, end, move, list, life)
@@ -136,7 +137,7 @@ class Entry:
         self.d["state"] = st
 
     def last_up_date(self):
-        ups = [h[:10] for h in self.hist if re.match(r"\S+ (born|confirmed|complaint|broken|moved)\b", h)]
+        ups = [h[:10] for h in self.hist if re.match(r"\S+ (born|confirmed|complaint|broken|moved|replaced)\b", h)]
         return max(ups) if ups else self.get("when")[:10] or TODAY
 
     def move(self, delta, what, to=None):
@@ -170,7 +171,7 @@ class Entry:
         if s <= FADING:
             return "weak"
         n = len(self.events("confirmed"))
-        return f"confirmed {n}x" if n else "said once, not confirmed"
+        return f"confirmed {n}x" if n else "said once"
 
     def line(self):
         """One line for Claude: the rule, then why, from whom, and how sure it is."""
@@ -399,7 +400,7 @@ def sweep():
             ended.append(f"- [{e.id}] \"{e.get('rule')}\" has ENDED: {why}. It no longer applies; do not follow it.")
             continue
         # fading: one step for every 3 weeks without use or confirmation, 6 weeks once it was confirmed or is a hold
-        slow = e.events("confirmed") or e.get("ends") not in ("", "never")
+        slow = e.events("confirmed") or e.events("replaced") or e.get("ends") not in ("", "never")
         idle, period = days_since(e.last_event_date()), 42 if slow else 21
         if idle >= period and e.strength > 0:
             e.move(-(idle // period), f"faded: not used or confirmed for {idle} days")
@@ -510,6 +511,7 @@ def contradict(old, new):
         print(f"[{old.id}] is still strong ({old.get('state')}), so both are kept and neither wins by itself: ask the person "
               f"which one holds, then end the other (nsit end <id> --because \"...\").")
     else:
+        new.move(1, f"replaced: it takes over from [{old.id}], so the person has come back to this subject")
         print(f"[{old.id}] was weak and is now set aside: the newer entry is the one to follow. It is kept for the record, "
               f"not deleted, and is told when someone asks what used to hold.")
 
@@ -594,10 +596,14 @@ def cmd_list(a):
 
 
 def find(eid, ended=False):
+    """An entry by its id, or by the start of its id if only one entry starts that way."""
     eid = eid.strip("[]")
-    for e in load(include_ended=ended):
-        if e.id == eid:
-            return e
+    every = load(include_ended=ended)
+    hits = [e for e in every if e.id == eid] or [e for e in every if e.id.startswith(eid)]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        sys.exit("Several entries start with that: " + ", ".join(e.id for e in hits))
     sys.exit(f"No {'' if ended else 'active '}entry [{eid}]. Run: nsit list{' --all' if ended else ''}")
 
 
@@ -628,30 +634,39 @@ def cmd_move(a):
 
 
 def cmd_life(a):
-    """The life of one entry, for a person: when it was born, what moved it, when it blocked, why it faded."""
+    """The life of one entry, short and plain: born, what strengthened it, when it blocked, why it faded."""
     e = find(a.id, ended=True)
     print(e.title)
-    print(f"  {e.path.relative_to(ROOT)}")
-    print(f"  rule: {e.get('rule')}\n  why:  {e.get('why')}\n  who:  {e.get('who')}, {e.get('when')}\n  applies: {e.get('applies')}; ends: {e.get('ends')}\n")
-    s = 0
+    print(f"from {e.get('who')} on {e.get('when')}, because: {e.get('why')}; applies {e.get('applies')}\n")
+    up, down = ("confirmed", "complaint", "broken", "moved", "replaced"), ("faded", "code gone", "contradicted")
+    rows, s = [], 0
     for h in e.hist:
         m = re.match(r"(\S+) ([a-z ]+?): (.*?)(?: \((?:(\d+) -> (\d+)|strength (\d+))(?:, now ([a-z ]+))?\))?$", h)
         if not m:
-            print("  " + h)
+            rows.append([h[:10], "", "", h[11:]])
             continue
         date, ev, what, a_, b_, only, now = m.groups()
-        if b_ or only:
-            s = int(b_ or only)
-        arrow = f"{a_} -> {b_}" if b_ else f"     {s}"
-        mark = "^" if b_ and int(b_) > int(a_) else "v" if b_ else " "
-        print(f"  {date}  {ev:<12} {mark} {arrow:>6}  {'#' * s:<9}  {what}{'  => ' + now if now else ''}")
-    print(f"\n  now: {e.get('state')}; strength {e.get('strength')}")
-    use = ("it is over: kept for the record, never brought up" if not e.active
+        s = int(b_ or only or s)
+        label = "strengthened" if ev in up else "faded" if ev in down else ev
+        what = ("contradicted " + what if ev == "contradicted" else what) + (f"; now {now}" if now else "")
+        change = f"{a_} -> {b_}" if b_ else only or ""
+        if ev == "blocked" and rows and rows[-1][0] == date and rows[-1][1].startswith("blocked"):
+            n = int((re.search(r"x(\d+)$", rows[-1][1]) or [0, 1])[1]) + 1
+            rows[-1][1] = f"blocked x{n}"
+            continue
+        rows.append([date, label, change, what])
+    for r in rows:
+        print(f"{r[0]}  {r[1]:<12}  {r[2]:<6}  {r[3]}")
+    use = ("over: kept for the record, never brought up" if not e.active
            else "set aside for a newer entry; told only when someone asks what used to hold" if e.superseded()
-           else "asked about, never applied silently, blocks nothing" if e.weak()
+           else "asked about, never applied silently; blocks nothing" if e.weak()
            else "stated where it applies, and its action is blocked" if e.strength >= ENFORCED and e.get("watch")
-           else "stated where it applies" + (", marked as said once" if not e.events("confirmed") and e.strength < CONFIRMED else ""))
-    print(f"  so:  {use}")
+           else "stated where it applies" if e.strength >= CONFIRMED
+           else "applied and mentioned as said once; asked about only if something contradicts it")
+    state = e.get("state").replace(": asked about, not applied silently", "")
+    print(f"\nnow: {state}, strength {e.get('strength')}: {use}")
+
+
 # ---------------------------------------------------------------- hooks
 
 HOWTO = """Project memory (never-say-it-twice plugin). Entries are plain-text files in .claude/memory/. Today is {today}; the person at the keyboard is {user}.
@@ -681,7 +696,8 @@ If the person complains that a rule WRITTEN IN CLAUDE.md was broken, that rule h
 Rules: scope it as narrowly as the person did (omit --paths/--task only if it holds everywhere). Do not keep one-off requests. Do not keep what CLAUDE.md or an entry already says. NEVER put a secret value (key, token, password, .env value) in an entry or in CLAUDE.md: name the variable instead. To make a rule stick, keep it here: do not add permission rules to .claude/settings files and do not write the rule into CLAUDE.md yourself. Entries that apply to your work are shown to you by themselves, at the moment they apply: do not run nsit list or read .claude/memory/ unless the person asks what is kept (nsit list --all, nsit life <id>).
 
 USE the entries you are shown according to how sure they are:
-- enforced, confirmed, or said once: follow it, and when it shapes what you do or answer, say whose rule it is, since when, and why. For "said once", add that it was said once.
+- enforced or confirmed: follow it, and when it shapes what you do or answer, say whose rule it is, since when, and why.
+- said once: follow it just the same, and mention it in one line ("<who> said on <date> that ..., so I ..."). Do not ask whether it still holds and do not ask for confirmation. Ask only when something contradicts it: a newer remark, the code, or another entry; then say what contradicts it.
 - WEAK (listed under ASK): do not apply it silently and do not ignore it silently. If it bears on the request, do the rest of the work and ask the person in your reply, in one line, whether it still holds.
 - If a request goes against an enforced or confirmed entry (for example editing a file on hold), do not do that part: say which entry stops you and why, and what would lift it. If you can verify yourself that a temporary entry's end condition is met, end it and go ahead."""
 
