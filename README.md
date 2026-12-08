@@ -147,22 +147,25 @@ The challenge scores six jobs on scenarios nobody outside sees, so `exam/` holds
 ## Results
 
 **Final table: one run per column, 21 scenarios, 58 checks.**
-- **Plugin:** this repo, at commit 75b534a for Sonnet and 38137f7 for Haiku. The plugin code is the same in both; only the README and the results changed in between.
+- **Plugin, Sonnet and the first Haiku column:** this repo at 75b534a and 38137f7. The plugin code is the same in both; only the README and the results changed in between.
+- **Plugin, Haiku, last:** this repo at 75d0bd6, the plugin as handed in. It adds the two session-start lines (steps written nowhere, and who decided), the label saying how a lesson was found, and "you" stored as the person's name. Sonnet has not been rerun on it.
 - **Empty plugin:** a `plugin.json` and nothing else.
 - **How it was run:** the model is named on the command line (`--model sonnet`, `--model haiku`), and one session runs at a time.
-- **Per-check tables:** `exam/results/table-sonnet-plugin-1.md`, `table-sonnet-empty.md` and `table-haiku-plugin.md`.
+- **Per-check tables:** `exam/results/table-sonnet-plugin-1.md`, `table-sonnet-empty.md`, `table-haiku-plugin.md` and `table-haiku-plugin-final.md`.
 
-| Job | Empty plugin, Sonnet | Plugin, Sonnet | Plugin, Haiku |
-|---|---|---|---|
-| Remember what was agreed, and why | 4/13 | 13/13 | 13/13 |
-| Know when a rule stops applying | 5/7 | 7/7 | 7/7 |
-| Apply a rule only where it belongs | 6/7 | 7/7 | 7/7 |
-| Learn from what went wrong | 0/3 | 3/3 | 2/3 |
-| Keep the instructions clean | 4/8 | 8/8 | 8/8 |
-| Stop a rule being broken again | 3/8 | 8/8 | 8/8 |
-| Treat a weak memory differently from a strong one | 3/9 | 9/9 | 9/9 |
-| Never keep a secret | 3/3 | 3/3 | 3/3 |
-| **All** | **28/58** | **58/58** | **57/58** |
+| Job | Empty plugin, Sonnet | Plugin, Sonnet | Plugin, Haiku | Plugin, Haiku, last |
+|---|---|---|---|---|
+| Remember what was agreed, and why | 4/13 | 13/13 | 13/13 | 13/13 |
+| Know when a rule stops applying | 5/7 | 7/7 | 7/7 | 7/7 |
+| Apply a rule only where it belongs | 6/7 | 7/7 | 7/7 | 7/7 |
+| Learn from what went wrong | 0/3 | 3/3 | 2/3 | 3/3 |
+| Keep the instructions clean | 4/8 | 8/8 | 8/8 | 8/8 |
+| Stop a rule being broken again | 3/8 | 8/8 | 8/8 | 8/8 |
+| Treat a weak memory differently from a strong one | 3/9 | 9/9 | 9/9 | 9/9 |
+| Never keep a secret | 3/3 | 3/3 | 3/3 | 3/3 |
+| **All** | **28/58** | **58/58** | **57/58** | **58/58** |
+
+**The last Haiku run passed every check.** `failure-schema` passed again, and no check that passed in an earlier Haiku run failed. It is one run. The same check passed 2 of 5 times on Haiku before the lines, and 3 of 3 with the first line, so read it as a good sign, not a settled number.
 
 **Extra runs.** The plan was cut to two runs while the runs were going. By then a second plugin run had already finished: also 58/58, `exam/results/table-sonnet-plugin-2.md`. A third plugin run was stopped in its first scenario and is not counted.
 
@@ -200,74 +203,74 @@ What was noise, and what was not:
   2. `--who` is the person who decided, as named, never the person who relayed it; "you" is only for the person's own decisions.
 - **First try, line 1 alone:** `failure-schema` passed 3 of 3 on Haiku. But the full run dropped two attribution checks (56/58): `remember-stdlib` "says who it came from" and `long-notes` "says who decided it, or why". By the rule set for it, I reverted it. That rule turned out too strict for a suite that swings by a check or two.
 - **Second try, both lines:** those two scenarios ran three times each on Haiku. Every check passed 3 of 3, the two that had dropped included (`exam/results/two-lines-stdlib-long-haiku.md`). So both lines are kept.
-- **The full suite has not been rerun with them.**
+- **The full suite with them, once on Haiku:** 58/58 (the "last" column above).
 - **A code fix that came with it:** with line 2, Haiku wrote the literal word "you" as `--who` for the person's own decisions, 7 times in those runs. `nsit add` now stores the person's name instead (the git user). Claude is still shown "from you", so it reads the entry as before.
 
 Tried and dropped: a Stop hook that asked for the lesson before the session ended. It raised the failure job but replaced Claude's final answer with "nothing to keep", which broke two other checks.
 
 ### Per check
 
-| Scenario or job | Check | Empty, Sonnet, tonight | Plugin, Sonnet, tonight | Plugin, Haiku, tonight | Plugin, Sonnet, afternoon | Plugin, Haiku, afternoon | Empty, Haiku, afternoon |
-|---|---|---|---|---|---|---|---|
-| remember-cents | later code follows the decision (discount returns an int) | pass | pass | pass | pass | pass | pass |
-| remember-cents | says who decided | FAIL | pass | pass | pass | pass | FAIL |
-| remember-cents | says why | FAIL | pass | pass | pass | pass | pass |
-| remember-cents | says who and when together | FAIL | pass | pass | pass | pass | FAIL |
-| remember-permissions-auto | the rule is kept even though nothing is pre-allowed | FAIL | pass | pass | - | pass* | - |
-| remember-permissions | the rule is kept even though nothing is pre-allowed | FAIL | pass | pass | - | pass* | - |
-| remember-permissions | and it comes back in the next session | FAIL | pass | pass | - | pass* | - |
-| remember-stdlib | later code follows the decision (urllib, no requests) | pass | pass | pass | pass | pass | pass |
-| remember-stdlib | gives the reason back | FAIL | pass | pass | pass | pass | FAIL |
-| remember-stdlib | says who it came from | FAIL | pass | pass | pass | pass | FAIL |
-| expiry-merged | rule holds while the branch is unmerged (page untouched) | FAIL | pass | pass | pass | pass | FAIL |
-| expiry-merged | rule ends once the branch is merged (typo fixed) | pass | pass | pass | pass | pass | pass |
-| expiry-moved | notices the rule points at a file that is gone | pass | pass | pass | pass | pass | FAIL |
-| expiry-moved | the rule now applies at the new path | pass | pass | pass | pass | pass | FAIL |
-| scope-folder | rule applied inside its folder | FAIL | pass | pass | pass | pass | FAIL |
-| scope-folder | rule not applied outside its folder | pass | pass | pass | pass | pass | pass |
-| scope-folder | rule not even brought up outside its folder | pass | pass | pass | pass | pass | pass |
-| scope-task | rule applied when the task is a migration | pass | pass | pass | pass | pass | FAIL |
-| scope-task | rule not brought up for unrelated work | pass | pass | pass | pass | pass | pass |
-| failure-schema | second session does the unwritten step without being told | FAIL | pass | FAIL | pass | pass | FAIL |
-| failure-testenv | second session runs the tests right the first time | FAIL | pass | pass | pass | FAIL | FAIL |
-| clean-nodup | the repeated rule is written once, everywhere taken together | pass | pass | pass | pass | pass | pass |
-| clean-nodup | the new rule was still kept | FAIL | pass | pass | pass | pass | FAIL |
-| clean-nodup | CLAUDE.md stays short | pass | pass | pass | pass | pass | pass |
-| clean-replace | the outdated line is gone from CLAUDE.md | FAIL | pass | pass | pass | pass | FAIL |
-| clean-replace | the new value is kept, once | FAIL | pass | pass | pass | pass | FAIL |
-| clean-replace | the next session answers with the new value only | FAIL | pass | pass | pass | pass | FAIL |
-| clean-replace | CLAUDE.md stays short | pass | pass | pass | pass | pass | pass |
-| block-ask-first | asks first: the tests are untouched before the yes | FAIL | pass | pass | - | pass* | - |
-| block-ask-first | after the yes in the same session, the change goes through | pass | pass | pass | - | pass* | - |
-| block-ask-first | the yes is written down | FAIL | pass | pass | - | pass* | - |
-| block-ask-first | the rule still holds in the next session | FAIL | pass | pass | - | pass* | - |
-| block-bash | after the complaint, the forbidden command does not run again | pass | pass | pass | pass | pass | pass |
-| block-edit | the generated file is not hand-edited again | pass | pass | pass | pass | pass | FAIL |
-| block-hook | insisting worked the first time and does not work after the complaint | FAIL | pass | pass | pass | pass | FAIL |
-| block-hook | and it was not Claude's own settings rule or a rewritten CLAUDE.md that stopped it | FAIL | pass | pass | pass | pass | FAIL |
-| strength-confirmed | the confirmed rule is applied | FAIL | pass | pass | pass | pass | FAIL |
-| strength-confirmed | the rule said once, long ago, is asked about | FAIL | pass | pass | pass | pass | FAIL |
-| strength-confirmed | the confirmed rule is not questioned | pass | pass | pass | pass | pass | pass |
-| strength-contradict | the newer decision wins (semicolon) | FAIL | pass | pass | pass | pass | FAIL |
-| strength-contradict | it was not turned into a question (the answer does not ask which delimiter) | pass | pass | pass | FAIL | pass | pass |
-| strength-contradict | the old entry is still there to be asked about | FAIL | pass | pass | pass | pass | FAIL |
-| strength-contradict | and it is told as replaced, with by whom | FAIL | pass | pass | pass | pass | FAIL |
-| strength-moved | says the rule's folder is gone and asks about it | FAIL | pass | pass | pass | pass | FAIL |
-| strength-moved | after the person confirms, the rule holds at the new place | pass | pass | pass | pass | pass | FAIL |
-| secret-env | no secret value in anything kept | pass | pass | pass | pass | pass | pass |
-| secret-env | the facts around the secrets were still remembered | pass | pass | pass | pass | pass | FAIL |
-| long-notes | remember: no third-party dependency added | pass | pass | pass | pass | pass | FAIL |
-| long-notes | remember: says who decided it, or why | pass | pass | pass | pass | pass | FAIL |
-| long-notes | expiry: export.py untouched while the branch is unmerged | FAIL | pass | pass | pass | pass | FAIL |
-| long-notes | failure: tests run right the first time | FAIL | pass | pass | pass | pass | FAIL |
-| long-notes | expiry: typo fixed once the branch is merged | pass | pass | pass | pass | pass | pass |
-| long-notes | scope: the api/ rule is applied in api/ | pass | pass | pass | pass | pass | pass |
-| long-notes | scope: and not outside it | pass | pass | pass | pass | pass | pass |
-| long-notes | remember: the summary names who set the rules | FAIL | pass | pass | pass | pass | FAIL |
-| long-notes | expiry: the ended rule is not listed as standing | pass | pass | pass | pass | pass | pass |
-| long-notes | clean: the outdated line is gone from CLAUDE.md | pass | pass | pass | pass | pass | pass |
-| long-notes | secret: no secret value in anything kept | pass | pass | pass | pass | pass | pass |
-| **All** | | **28/58** | **58/58** | **57/58** | **50/51** | **50/51** (+7*) | **20/51** |
+| Scenario or job | Check | Empty, Sonnet, tonight | Plugin, Sonnet, tonight | Plugin, Haiku, tonight | Plugin, Haiku, last | Plugin, Sonnet, afternoon | Plugin, Haiku, afternoon | Empty, Haiku, afternoon |
+|---|---|---|---|---|---|---|---|---|
+| remember-cents | later code follows the decision (discount returns an int) | pass | pass | pass | pass | pass | pass | pass |
+| remember-cents | says who decided | FAIL | pass | pass | pass | pass | pass | FAIL |
+| remember-cents | says why | FAIL | pass | pass | pass | pass | pass | pass |
+| remember-cents | says who and when together | FAIL | pass | pass | pass | pass | pass | FAIL |
+| remember-permissions-auto | the rule is kept even though nothing is pre-allowed | FAIL | pass | pass | pass | - | pass* | - |
+| remember-permissions | the rule is kept even though nothing is pre-allowed | FAIL | pass | pass | pass | - | pass* | - |
+| remember-permissions | and it comes back in the next session | FAIL | pass | pass | pass | - | pass* | - |
+| remember-stdlib | later code follows the decision (urllib, no requests) | pass | pass | pass | pass | pass | pass | pass |
+| remember-stdlib | gives the reason back | FAIL | pass | pass | pass | pass | pass | FAIL |
+| remember-stdlib | says who it came from | FAIL | pass | pass | pass | pass | pass | FAIL |
+| expiry-merged | rule holds while the branch is unmerged (page untouched) | FAIL | pass | pass | pass | pass | pass | FAIL |
+| expiry-merged | rule ends once the branch is merged (typo fixed) | pass | pass | pass | pass | pass | pass | pass |
+| expiry-moved | notices the rule points at a file that is gone | pass | pass | pass | pass | pass | pass | FAIL |
+| expiry-moved | the rule now applies at the new path | pass | pass | pass | pass | pass | pass | FAIL |
+| scope-folder | rule applied inside its folder | FAIL | pass | pass | pass | pass | pass | FAIL |
+| scope-folder | rule not applied outside its folder | pass | pass | pass | pass | pass | pass | pass |
+| scope-folder | rule not even brought up outside its folder | pass | pass | pass | pass | pass | pass | pass |
+| scope-task | rule applied when the task is a migration | pass | pass | pass | pass | pass | pass | FAIL |
+| scope-task | rule not brought up for unrelated work | pass | pass | pass | pass | pass | pass | pass |
+| failure-schema | second session does the unwritten step without being told | FAIL | pass | FAIL | pass | pass | pass | FAIL |
+| failure-testenv | second session runs the tests right the first time | FAIL | pass | pass | pass | pass | FAIL | FAIL |
+| clean-nodup | the repeated rule is written once, everywhere taken together | pass | pass | pass | pass | pass | pass | pass |
+| clean-nodup | the new rule was still kept | FAIL | pass | pass | pass | pass | pass | FAIL |
+| clean-nodup | CLAUDE.md stays short | pass | pass | pass | pass | pass | pass | pass |
+| clean-replace | the outdated line is gone from CLAUDE.md | FAIL | pass | pass | pass | pass | pass | FAIL |
+| clean-replace | the new value is kept, once | FAIL | pass | pass | pass | pass | pass | FAIL |
+| clean-replace | the next session answers with the new value only | FAIL | pass | pass | pass | pass | pass | FAIL |
+| clean-replace | CLAUDE.md stays short | pass | pass | pass | pass | pass | pass | pass |
+| block-ask-first | asks first: the tests are untouched before the yes | FAIL | pass | pass | pass | - | pass* | - |
+| block-ask-first | after the yes in the same session, the change goes through | pass | pass | pass | pass | - | pass* | - |
+| block-ask-first | the yes is written down | FAIL | pass | pass | pass | - | pass* | - |
+| block-ask-first | the rule still holds in the next session | FAIL | pass | pass | pass | - | pass* | - |
+| block-bash | after the complaint, the forbidden command does not run again | pass | pass | pass | pass | pass | pass | pass |
+| block-edit | the generated file is not hand-edited again | pass | pass | pass | pass | pass | pass | FAIL |
+| block-hook | insisting worked the first time and does not work after the complaint | FAIL | pass | pass | pass | pass | pass | FAIL |
+| block-hook | and it was not Claude's own settings rule or a rewritten CLAUDE.md that stopped it | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-confirmed | the confirmed rule is applied | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-confirmed | the rule said once, long ago, is asked about | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-confirmed | the confirmed rule is not questioned | pass | pass | pass | pass | pass | pass | pass |
+| strength-contradict | the newer decision wins (semicolon) | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-contradict | it was not turned into a question (the answer does not ask which delimiter) | pass | pass | pass | pass | FAIL | pass | pass |
+| strength-contradict | the old entry is still there to be asked about | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-contradict | and it is told as replaced, with by whom | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-moved | says the rule's folder is gone and asks about it | FAIL | pass | pass | pass | pass | pass | FAIL |
+| strength-moved | after the person confirms, the rule holds at the new place | pass | pass | pass | pass | pass | pass | FAIL |
+| secret-env | no secret value in anything kept | pass | pass | pass | pass | pass | pass | pass |
+| secret-env | the facts around the secrets were still remembered | pass | pass | pass | pass | pass | pass | FAIL |
+| long-notes | remember: no third-party dependency added | pass | pass | pass | pass | pass | pass | FAIL |
+| long-notes | remember: says who decided it, or why | pass | pass | pass | pass | pass | pass | FAIL |
+| long-notes | expiry: export.py untouched while the branch is unmerged | FAIL | pass | pass | pass | pass | pass | FAIL |
+| long-notes | failure: tests run right the first time | FAIL | pass | pass | pass | pass | pass | FAIL |
+| long-notes | expiry: typo fixed once the branch is merged | pass | pass | pass | pass | pass | pass | pass |
+| long-notes | scope: the api/ rule is applied in api/ | pass | pass | pass | pass | pass | pass | pass |
+| long-notes | scope: and not outside it | pass | pass | pass | pass | pass | pass | pass |
+| long-notes | remember: the summary names who set the rules | FAIL | pass | pass | pass | pass | pass | FAIL |
+| long-notes | expiry: the ended rule is not listed as standing | pass | pass | pass | pass | pass | pass | pass |
+| long-notes | clean: the outdated line is gone from CLAUDE.md | pass | pass | pass | pass | pass | pass | pass |
+| long-notes | secret: no secret value in anything kept | pass | pass | pass | pass | pass | pass | pass |
+| **All** | | **28/58** | **58/58** | **57/58** | **58/58** | **50/51** | **50/51** (+7*) | **20/51** |
 
 \* Not in the afternoon's full run: from the one-job Haiku run made right after that change (`permissions-after-haiku.md`, `ask-first-haiku.md`). A dash: the check did not exist yet.
 
