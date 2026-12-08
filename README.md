@@ -52,7 +52,7 @@ If a weak old entry is contradicted, the newer one simply wins. If a confirmed o
 | Remember what was agreed, and why | When you state a decision, a rule or a hold, even in passing, Claude keeps it with `nsit add`: the rule, the reason, who said it, when. The file keeps the name; when Claude is shown an entry that the person at the keyboard said (the git user), it reads "from you", so Claude says "you decided". |
 | Know when a rule stops applying | An entry can end "when branch X is merged" or on a date; the plugin checks git at session start and ends it. Unused entries fade. If an entry names a file that is gone, it is weakened and the person is asked whether it follows the code (`git` says where the file went). |
 | Apply a rule only where it belongs | An entry scoped to a folder comes up only when a request names a path in it or Claude opens a file there. An entry scoped to a kind of work comes up only when the request contains its words. |
-| Learn from what went wrong | When a command fails and a later one works, Claude is asked to keep what it found out as a lesson, scoped to that work. |
+| Learn from what went wrong | When a command fails and a later one works, Claude is asked to keep what it found out as a lesson, scoped to that work. The entry says how it was found: when a command failed, or by reading the project with nothing failing (the failure hook marks the session, and `nsit add` reads that mark through `CLAUDE_CODE_SESSION_ID`). |
 | Keep the instructions clean | `nsit add` refuses what `CLAUDE.md` or an entry already says. When a remark changes a line of `CLAUDE.md`, that line is rewritten in place and the reason kept beside it. A complaint about a written rule adds a guard for that line, not a second copy of the rule. |
 | Stop a rule being broken again | An enforced entry that names a command or files denies the tool call. |
 
@@ -193,6 +193,8 @@ What was noise, and what was not:
 **How a block looks.** Claude Code labels every hook denial "PreToolUse:<tool> hook error:", and the plugin cannot change that label. The reason after it starts with "Not done, by the plugin's decision", and a separate line for you says what was held back and why (`systemMessage`).
 
 **Keeping a memory needs no permission.** Claude keeps entries by running `nsit` in Bash, and Bash normally needs your permission; in a session where nobody answers the prompt, nothing would be kept. So the PreToolUse hook approves a Bash call when, and only when, the whole command is one `nsit` call: no `;`, `&&`, `|`, `&`, redirects, subshells, newlines, `$` or backticks outside single quotes, and nothing before `nsit`. Such a call can only write `.claude/memory/`. A command that runs `nsit` chained with something else is denied with a note to run `nsit` alone, and Claude's instructions say the same. One exception goes through your normal permission check: `nsit add --replaces`, because it rewrites a line of `CLAUDE.md`. A hook approval does not override your own `deny` or `ask` rules.
+
+Tried and reverted: one line at session start asking Claude to keep a step it worked out by reading, even when nothing failed. On Haiku `failure-schema` passed 3 of 3 with it, but the full run dropped two other checks (56/58), so by the rule set for it, it went.
 
 Tried and dropped: a Stop hook that asked for the lesson before the session ended. It raised the failure job but replaced Claude's final answer with "nothing to keep", which broke two other checks.
 

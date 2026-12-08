@@ -480,8 +480,9 @@ def cmd_add(a):
             sys.exit(f"NOT KEPT: entry [{e.id}] is very close: \"{e.get('rule')}\". If the person just repeated or confirmed "
                      f"it, run: nsit confirm {e.id}   If they complained it was broken: nsit complain {e.id}   If the new "
                      f"remark changes or contradicts it, run add again with --contradicts {e.id}")
-    learned = "Claude, who found it out when a command failed"
-    source = "a command that failed" if a.kind == "lesson" and a.source == "a remark in a session" else a.source
+    origin = ORIGIN[lesson_origin()] if a.kind == "lesson" else None
+    learned = origin[0] if origin else ""
+    source = origin[1] if origin and a.source == "a remark in a session" else a.source
     applies = []
     if a.paths:
         applies.append("only in " + ", ".join(p.strip() for p in a.paths.split(",")))
@@ -503,7 +504,7 @@ def cmd_add(a):
     elif hold:
         e.move(0, "born: a hold, so it blocks from the first attempt", to=ENFORCED)
     elif a.kind == "lesson":
-        e.move(0, "born: learned from a command that failed, then one that worked", to=BORN + 1)
+        e.move(0, origin[2], to=BORN + 1)
     else:
         e.move(0, f"born: heard once, from {who}", to=BORN)
     if a.broken:
@@ -707,7 +708,7 @@ KEEP what a later session will need, with the Bash tool, BEFORE you end your rep
     --ends "when branch redesign is merged" | "on 2026-01-15"     it is temporary
     --hold                       "leave these --paths alone (until --ends)": edits there are blocked from the first attempt
     --ask-first                  "don't change these --paths without telling me first": edits there wait for the person's yes
-    --kind decision|rule|lesson  lesson = learned from a failure; give it --paths or --task
+    --kind decision|rule|lesson  lesson = how this project works, found by you (failing or reading); give it --paths or --task
     --block-command '<regex>' | --block-edits '<glob>'   a "never do X" about a concrete command or files
     --broken N                   the person says it has already been broken N times
     --contradicts <id>           the remark changes or reverses an entry you were shown
@@ -734,6 +735,25 @@ CUES = re.compile(r"\b(decided|decision|insist\w*|agreed|from now on|whenever|al
                   r"remember|heads[- ]up|by the way|for the record|rule|because|must|go with|just so you know|leave)\b", re.I)
 ASKS_RULES = re.compile(r"\b(rules?|decisions?|decided|conventions?|agreed|standing|who (set|decided|said|wanted)|why do we|"
                         r"did (we|it|this|\w+ \w+) ever|used to|what replaced|replaced|history of|what is kept|memory)\b", re.I)
+
+
+# Where a lesson Claude keeps came from, as the entry records it: who, recorded from, the first line of its history.
+ORIGIN = {
+    "failed": ("Claude, who found it out when a command failed", "a command that failed",
+               "born: learned from a command that failed, then one that worked"),
+    "read": ("Claude, who worked it out by reading the project", "reading the project (no command had failed)",
+             "born: worked out by reading the project; no command had failed"),
+    None: ("Claude, who worked it out in a session", "work in a session", "born: a lesson worked out in a session"),
+}
+
+
+def lesson_origin():
+    """'failed' if the failure hook saw a command fail in this session, 'read' if it saw none, None if the session is
+    unknown. Claude Code gives Bash commands the session id the hooks get, in CLAUDE_CODE_SESSION_ID."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return None
+    return "failed" if "_failure_note" in shown(sid) else "read"
 
 
 def state_file(sid):
