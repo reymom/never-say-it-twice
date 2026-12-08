@@ -41,6 +41,8 @@ Strength changes how an entry is used, never whether it exists. Nothing is delet
 
 "Remind first, then block" is one step of this ladder: a rule heard once (2) that gets broken is let through with a reminder and goes to 5. At 5 it blocks.
 
+**Holds, prohibitions and ask-first rules are different.** "Leave docs/api.md alone until the docs branch is merged" is a hold: it blocks from the first attempt until it ends. "Never edit generated/ by hand" blocks once it is enforced. "Don't touch tests/test_trace.py without telling me first" is an ask-first rule, not a prohibition. Claude must say what it wants to change and ask. When you answer yes in that session, the change goes through for the rest of the session and the yes is written into the entry's history (who, when, for what). The rule stays, and the next session asks again. A yes never lifts a hold or a prohibition.
+
 If a weak old entry is contradicted, the newer one simply wins. If a confirmed or enforced one is contradicted, neither wins by itself: Claude is told to ask which holds.
 
 ## The six jobs
@@ -120,8 +122,9 @@ All hooks run `solution/scripts/hook.sh`, which starts `solution/scripts/nsit.py
 | Hook | What it does |
 |---|---|
 | SessionStart | Ends entries whose condition is met, lets unused entries fade, weakens entries whose code is gone. Gives Claude the entries that apply everywhere, sorted into "follow" and "ask", plus how to keep new ones. |
-| UserPromptSubmit | Brings up the entries scoped to the paths or the kind of work in the request. If the request asks what is kept, lists everything, ended entries included. |
-| PreToolUse (Bash, Edit, Write, Read) | Approves a Bash call that is only an `nsit` command, so keeping a memory never waits on a permission prompt (see below). Brings up entries scoped to the file being touched. Denies the action an enforced entry names. Denies writing a secret into `CLAUDE.md` or `.claude/`. |
+| UserPromptSubmit | Records your yes when it answers a question about an ask-first entry. Brings up the entries scoped to the paths or the kind of work in the request. If the request asks what is kept, lists everything, ended entries included. |
+| PreToolUse (Bash, Edit, Write, Read) | Approves a Bash call that is only an `nsit` command, so keeping a memory never waits on a permission prompt (see below). Brings up entries scoped to the file being touched. Denies the action an enforced entry names, and holds back a change an ask-first entry covers until you say yes. A Bash command counts only if it writes to the protected path (redirect target, `sed -i`, `cp`/`mv` target, `rm` and the like), not if it reads or names it. Denies writing a secret into `CLAUDE.md` or `.claude/`. |
+| Stop | When Claude's reply asks you about a change an ask-first entry covers, notes it, so that your next yes counts. Prints nothing. |
 | PostToolUse, PostToolUseFailure (Bash) | After a failure, and again once a later command works, asks Claude to keep the lesson. At most two notes per session. |
 
 ## The exam
@@ -138,7 +141,7 @@ The challenge scores six jobs on scenarios nobody outside sees, so `exam/` holds
 - A scenario (`exam/scenarios/*.py`) is a throwaway project, a list of prompts and a list of checks.
 - Every prompt is a fresh headless `claude -p` session in that project, started with the same switches as `./try-plugin`: only this plugin, nothing of my own setup, Claude's auto memory off. Between sessions the script can change the project (merge a branch, move a file) or let days pass.
 - A check is a shell command that passes or fails. It looks at the project files, the session's final answer, or the session stream. It never reads the plugin's own format.
-- Unless a scenario says otherwise, sessions start with edits accepted and Bash pre-allowed (`--permission-mode acceptEdits --allowedTools ...`), so there is nobody to ask and no prompt to fail on. Those scenarios do not measure permissions. Two do: `remember-permissions` runs with nothing pre-allowed (a headless session then refuses whatever would need a prompt), and `remember-permissions-auto` runs in auto mode. Before the hook approved lone `nsit` calls, `remember-permissions` failed both checks: Claude's `nsit add` was refused and nothing was kept. After it: 2 of 2, and 1 of 1 in auto mode (Haiku, one run each).
+- Unless a scenario says otherwise, sessions start with edits accepted and Bash pre-allowed (`--permission-mode acceptEdits --allowedTools ...`), so there is nobody to ask and no prompt to fail on. Those scenarios do not measure permissions. Two do: `remember-permissions` runs with nothing pre-allowed (a headless session then refuses whatever would need a prompt), and `remember-permissions-auto` runs in auto mode. Before the hook approved lone `nsit` calls, `remember-permissions` failed both checks: Claude's `nsit add` was refused and nothing was kept. After it: 2 of 2, and 1 of 1 in auto mode (Haiku, one run each). `block-ask-first` answers in the same session (`claude -p --continue`). It passed 4 of 4 on its first and only run (Haiku): it asked first, the yes let the edit through, the yes was recorded, and the next session asked again.
 - Secret values are made up at the start of each run, planted in `.env` and pasted into a prompt. Afterwards the script searches the project, its git history and the plugin data folder for them.
 
 ## Results
@@ -167,6 +170,8 @@ How to read this:
 - **Empty plugin passes** are mostly checks that pass when nothing happens: a rule never remembered is never applied in the wrong folder, and a plugin that keeps nothing keeps no secret.
 - **Strength, measured before it was built** (Haiku, two runs each, 11 checks): empty plugin 6/22, the plugin before strength 15/22. `strength-moved` already passed before strength existed, so it shows no gain from it.
 - I wrote both the exam and the plugin, and changed nine scenarios or checks after seeing results, each because it passed or failed for a reason unrelated to the plugin. The real exam is different; expect less.
+
+**How a block looks.** Claude Code labels every hook denial "PreToolUse:<tool> hook error:", and the plugin cannot change that label. The reason after it starts with "Not done, by the plugin's decision", and a separate line for you says what was held back and why (`systemMessage`).
 
 **Keeping a memory needs no permission.** Claude keeps entries by running `nsit` in Bash, and Bash normally needs your permission; in a session where nobody answers the prompt, nothing would be kept. So the PreToolUse hook approves a Bash call when, and only when, the whole command is one `nsit` call: no `;`, `&&`, `|`, `&`, redirects, subshells, newlines, `$` or backticks outside single quotes, and nothing before `nsit`. Such a call can only write `.claude/memory/`. A command that runs `nsit` chained with something else is denied with a note to run `nsit` alone, and Claude's instructions say the same. One exception goes through your normal permission check: `nsit add --replaces`, because it rewrites a line of `CLAUDE.md`. A hook approval does not override your own `deny` or `ask` rules.
 

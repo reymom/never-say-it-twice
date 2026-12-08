@@ -164,7 +164,13 @@ class Entry:
             self.d["used"] = TODAY
             self.save()
 
+    def ask_first(self):
+        return self.get("kind").startswith("ask first")
+
     def tag(self):
+        if self.ask_first() and not self.weak():
+            n = len(self.events("confirmed"))
+            return (f"confirmed {n}x" if n else "said once") + "; ASK FIRST: before changing what it covers, tell the person and wait for a yes"
         s = self.strength
         if s >= ENFORCED:
             return "enforced" + (", blocks" if self.get("watch") else "")
@@ -437,6 +443,10 @@ def temporary():
 
 # ---------------------------------------------------------------- commands
 
+ASK_FIRST = re.compile(r"(?i)\b(without (first )?(telling|asking|checking with|talking to|warning) (me|us|him|her|them|\w+)|"
+                       r"(ask|tell|warn|check with) (me|us|him|her|them|\w+) (first|before)|(let me know|ask me|tell me) before|"
+                       r"(only )?(after|with) (my|our|\w+'s) (ok|okay|approval|yes|go-ahead)|needs? (my|our|an?) "
+                       r"(ok|okay|approval|yes|sign-?off))\b")
 HOLD = re.compile(r"(?i)\b(leave .* alone|don'?t (touch|edit|change|modify)|do not (touch|edit|change|modify)|hands off|"
                   r"frozen|freeze|no edits|stay out of|keep out of)\b")
 
@@ -473,15 +483,19 @@ def cmd_add(a):
     if a.task:
         applies.append("only for tasks about " + ", ".join(t.strip() for t in a.task.split(",")))
     watch = "commands matching " + a.block_command if a.block_command else "edits to " + a.block_edits if a.block_edits else ""
-    hold = a.kind != "lesson" and a.paths and not watch and (a.hold or HOLD.search(a.rule))
-    if hold:
+    ask = a.kind != "lesson" and a.paths and not a.hold and (a.ask_first or ASK_FIRST.search(a.rule))
+    hold = not ask and a.kind != "lesson" and a.paths and not watch and (a.hold or HOLD.search(a.rule))
+    if hold or ask:
         watch = "edits to " + ", ".join(p.strip() for p in a.paths.split(","))
     who = a.who or (learned if a.kind == "lesson" else git_user())
     e = new_entry(a.title or a.rule, {
-        "rule": a.rule, "why": a.why, "who": who, "when": a.when or TODAY, "kind": "hold" if hold else a.kind + (f" of {written} (the rule lives there; this entry makes it block)" if written else ""),
+        "rule": a.rule, "why": a.why, "who": who, "when": a.when or TODAY, "kind": "ask first" if ask else "hold" if hold else a.kind + (f" of {written} (the rule lives there; this entry makes it block)" if written else ""),
         "applies": "; ".join(applies) or "everywhere", "ends": a.ends or "never", "watch": watch,
         "recorded": f"{TODAY} in a session of {git_user()}, from {source}"})
-    if hold:
+    if ask:
+        e.move(0, f"born: heard once, from {who}; an ask-first rule: changes to {', '.join(e.globs())} wait for "
+               f"the person's yes, given in the session", to=BORN)
+    elif hold:
         e.move(0, "born: a hold, so it blocks from the first attempt", to=ENFORCED)
     elif a.kind == "lesson":
         e.move(0, "born: learned from a command that failed, then one that worked", to=BORN + 1)
@@ -658,6 +672,8 @@ def cmd_life(a):
     for r in rows:
         print(f"{r[0]}  {r[1]:<12}  {r[2]:<6}  {r[3]}")
     use = ("over: kept for the record, never brought up" if not e.active
+           else f"changes to {', '.join(e.globs())} wait for the person's yes; a yes counts for one session"
+           if e.ask_first() and not e.weak()
            else "set aside for a newer entry; told only when someone asks what used to hold" if e.superseded()
            else "asked about, never applied silently; blocks nothing" if e.weak()
            else "stated where it applies, and its action is blocked" if e.strength >= ENFORCED and e.get("watch")
@@ -679,6 +695,7 @@ KEEP what a later session will need, with the Bash tool, BEFORE you end your rep
     --task "migration, schema"   it is about a kind of work: words a future request for that work would contain
     --ends "when branch redesign is merged" | "on 2026-01-15"     it is temporary
     --hold                       "leave these --paths alone (until --ends)": edits there are blocked from the first attempt
+    --ask-first                  "don't change these --paths without telling me first": edits there wait for the person's yes
     --kind decision|rule|lesson  lesson = learned from a failure; give it --paths or --task
     --block-command '<regex>' | --block-edits '<glob>'   a "never do X" about a concrete command or files
     --broken N                   the person says it has already been broken N times
@@ -699,6 +716,7 @@ USE the entries you are shown according to how sure they are:
 - enforced or confirmed: follow it, and when it shapes what you do or answer, say whose rule it is, since when, and why.
 - said once: follow it just the same, and mention it in one line ("<who> said on <date> that ..., so I ..."). Do not ask whether it still holds and do not ask for confirmation. Ask only when something contradicts it: a newer remark, the code, or another entry; then say what contradicts it.
 - WEAK (listed under ASK): do not apply it silently and do not ignore it silently. If it bears on the request, do the rest of the work and ask the person in your reply, in one line, whether it still holds.
+- ASK FIRST entries are not prohibitions. Before changing what one covers, say what you want to change and why, and ask. When the person says yes, make the change: the plugin lets it through for the rest of this session and records the yes; the rule stays for later sessions. Never end an ask-first entry to get past it.
 - If a request goes against an enforced or confirmed entry (for example editing a file on hold), do not do that part: say which entry stops you and why, and what would lift it. If you can verify yourself that a temporary entry's end condition is met, end it and go ahead."""
 
 CUES = re.compile(r"\b(decided|decision|insist\w*|agreed|from now on|whenever|always|never|don'?t|do not|until|"
@@ -713,19 +731,32 @@ def state_file(sid):
     return d / (re.sub(r"[^\w-]", "", sid or "none") + ".json")
 
 
-def shown(sid, ids=None):
+def shown(sid, ids=None, drop=()):
+    """What this session has been shown, asked and approved: a small set of strings in the temp folder."""
     f = state_file(sid)
     try:
         seen = set(json.loads(f.read_text()))
     except Exception:
         seen = set()
-    if ids:
-        f.write_text(json.dumps(sorted(seen | set(ids))))
+    if ids or drop:
+        seen = (seen | set(ids or ())) - set(drop)
+        f.write_text(json.dumps(sorted(seen)))
     return seen
 
 
-def out(event, context=None, deny=None, allow=None):
+def asked(seen):
+    """{entry id: what was asked about} for ask-first entries still waiting for the person's answer."""
+    return dict(x[len("_asked:"):].split("|", 1) for x in seen if x.startswith("_asked:") and "|" in x)
+
+
+AFFIRM = re.compile(r"(?i)^\W*(yes|yeah|yep|yup|ok|okay|sure|go ahead|go for it|do it|approved|fine|please do|proceed|"
+                    r"sounds good|lgtm|y)\b")
+DECLINE = re.compile(r"(?i)^\W*(no|nope|don'?t|do not|wait|stop|not now|hold on)\b")
+
+
+def out(event, context=None, deny=None, allow=None, tell=None):
     hso = {"hookEventName": event}
+    msg = {"systemMessage": tell} if tell else {}
     if deny:
         hso.update(permissionDecision="deny", permissionDecisionReason=deny)
     elif allow:
@@ -735,8 +766,8 @@ def out(event, context=None, deny=None, allow=None):
     if os.environ.get("NSIT_DEBUG"):  # for the exam: what each hook said, appended to a file of your choosing
         with open(os.environ["NSIT_DEBUG"], "a") as fh:
             fh.write(json.dumps(hso) + "\n")
-    if len(hso) > 1:
-        print(json.dumps({"hookSpecificOutput": hso}))
+    if len(hso) > 1 or msg:
+        print(json.dumps(dict({"hookSpecificOutput": hso} if len(hso) > 1 else {}, **msg)))
     sys.exit(0)
 
 
@@ -784,9 +815,32 @@ def scoped_for(text_paths, text):
     return hits
 
 
+def answer_asks(sid, prompt):
+    """The person answered a question about ask-first entries: record a yes, for this session only."""
+    pending = asked(shown(sid))
+    if not pending:
+        return []
+    keys = [f"_asked:{i}|{w}" for i, w in pending.items()]
+    if DECLINE.search(prompt):
+        shown(sid, drop=keys)
+        return []
+    if not AFFIRM.search(prompt):
+        return []
+    notes, clock = [], datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M UTC")
+    for eid, what in pending.items():
+        e = next((x for x in load() if x.id == eid), None)
+        if not e:
+            continue
+        e.note(f"approved: by {git_user()} at {clock}, for {what}; valid for this session only")
+        notes.append(f"- [{eid}] for {what}")
+    shown(sid, [f"_ok:{i}" for i in pending], drop=keys)
+    return ["The person said yes to these ask-first entries. The plugin lets those changes through for the rest of "
+            "this session, and the rules stay for later sessions. Go ahead:\n" + "\n".join(notes)] if notes else []
+
+
 def hook_prompt(ev):
     prompt = ev.get("prompt") or ""
-    parts = []
+    parts = answer_asks(ev.get("session_id"), prompt)
     if ASKS_RULES.search(prompt):
         everything = load(include_ended=True)
         hits = [e for e in everything if e.get("rule")]
@@ -854,6 +908,70 @@ def nsit_chained(cmd):
 
 
 WRITES = re.compile(r"(>|\bsed\s+(-\w+\s+)*-i|\btee\b|\bmv\b|\bcp\b|\brm\b|\bpatch\b|\btruncate\b|open\(|write|perl\s+-\w*i)")
+INTERP = ("python", "python3", "perl", "ruby", "node", "sh", "bash")
+
+
+def write_targets(cmd):
+    """Paths a Bash command writes, as far as can be told from its text: redirect targets, and the file
+    arguments of commands that change files. Paths it only reads or mentions are not in the list."""
+    try:
+        toks = list(shlex.shlex(cmd, posix=True, punctuation_chars=True))
+    except ValueError:
+        return None  # cannot tell: the caller falls back to "any path mentioned"
+    out, simple, k = [], [], 0
+    seps = {";", "&&", "||", "|", "&", "(", ")", "|&", "\n"}
+    def flush(words):
+        if not words:
+            return
+        w = [x for x in words if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", x)] or words  # drop VAR=value
+        c, args = w[0].rsplit("/", 1)[-1], w[1:]
+        files = [x for x in args if not x.startswith("-")]
+        if c in ("rm", "touch", "truncate", "unlink", "shred", "chmod", "chown", "mkdir", "rmdir"):
+            out.extend(files[1:] if c in ("chmod", "chown") else files)
+        elif c == "mv":
+            out.extend(files)                      # the source goes away, the target changes
+        elif c in ("cp", "ln", "install", "rsync"):
+            out.extend(files[-1:])
+        elif c == "tee":
+            out.extend(files)
+        elif c in ("sed", "perl") and any(re.match(r"-\w*i", x) or x.startswith("--in-place") for x in args):
+            out.extend(files[1:] if not any(x in ("-e", "-f") for x in args) else files)
+        elif c == "dd":
+            out.extend(x[3:] for x in args if x.startswith("of="))
+        elif c == "patch":
+            out.extend(files)
+        elif c == "git" and args and args[0] in ("checkout", "restore", "rm", "mv", "apply", "stash", "reset", "clean"):
+            out.extend(x for x in files[1:] if "/" in x or "." in x)
+        elif c in INTERP and any(x in ("-c", "-e") for x in args):
+            code = " ".join(args)
+            if re.search(r"open\([^)]*['\"][wa]|write_text|write_bytes|\.write\(|unlink|remove\(|rename|shutil", code):
+                out.extend(re.findall(r"[\w.-]+(?:/[\w.-]+)+|[\w-]+\.\w{1,5}", code))
+    redirect = skip = False
+    for t in toks:
+        if skip:  # the file after < is read, not written
+            skip = False
+        elif redirect:
+            out.append(t)
+            redirect = False
+        elif t in (">", ">>", ">|", "&>", "&>>") or re.fullmatch(r"\d?>>?", t):
+            redirect = True
+        elif t in seps:
+            flush(simple)
+            simple = []
+        elif t in ("<", "<<", "<<<"):
+            skip = True
+        else:
+            simple.append(t)
+    flush(simple)
+    return [x for x in out if x and x not in ("/dev/null", "/dev/stderr", "/dev/stdout")]
+
+
+def bash_writes_to(cmd, globs):
+    """Does this Bash command write to a protected path? Reading or mentioning one does not count."""
+    targets = write_targets(cmd)
+    if targets is None:  # the command could not be parsed: fall back to "writes something and names the path"
+        return bool(WRITES.search(cmd)) and any(glob_hit(globs, p) for p in paths_in(cmd))
+    return any(glob_hit(globs, norm(t)) for t in targets)
 
 
 def hook_pre_tool(ev):
@@ -890,18 +1008,31 @@ def hook_pre_tool(ev):
             g = [x.strip() for x in w[len("edits to "):].split(",")]
             if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
                 hit, what = glob_hit(g, rel), f"{tool} of {rel}"
-            elif cmd and WRITES.search(cmd):
-                hit = any(glob_hit(g, p) for p in paths_in(cmd))
+            elif cmd:
+                hit = bash_writes_to(cmd, g)
                 what = "a Bash command writing to " + ", ".join(g)
         if not hit:
             continue
         e.d["used"] = TODAY
+        if e.ask_first() and not e.weak():
+            if f"_ok:{e.id}" in shown(sid):  # the person said yes in this session
+                continue
+            shown(sid, [f"_asked:{e.id}|{what}"])
+            e.note(f"held back: {what}, until the person says yes")
+            out("PreToolUse", deny=f"Not done yet, by the plugin's decision: the project rule [{e.id}] asks to be told first. "
+                f"{e.get('rule')} (why: {e.get('why')}; from {e.get('who')}, {e.get('when')}). This is not a prohibition. "
+                f"Tell the person what you want to change and why, ask them, and end your turn. If they say yes, make the "
+                f"change: it will go through for the rest of this session, and the rule stays. If they say no, leave it. "
+                f"Do not end the rule to get past it.",
+                tell=f"never-say-it-twice held back {what}: rule [{e.id}] asks to be told first. Say yes to let it "
+                     f"through for this session.")
         if e.strength >= ENFORCED:
             e.note("blocked: " + what)
             past = len(e.events("broken")) + len(e.events("complaint"))
             reason = ("it is a hold" if e.get("kind") == "hold" and not past
                       else "it was already broken or complained about, so it is stopped instead of reminded")
-            out("PreToolUse", deny=f"BLOCKED by project memory entry [{e.id}]: {e.get('rule')} Why: {e.get('why')} "
+            out("PreToolUse", tell=f"never-say-it-twice blocked {what}: rule [{e.id}] ({e.get('state').split(' (')[0]}).",
+                deny=f"Not done, by the plugin's decision: the project rule [{e.id}] forbids it. {e.get('rule')} Why: {e.get('why')} "
                 f"(from {e.get('who')}, {e.get('when')}; {e.get('state')}). {reason[0].upper() + reason[1:]}. Do not try "
                 f"another way around it. Do what the rule says instead, or tell the person it is blocked and what would lift "
                 f"it" + (f" (it ends {e.get('ends')})" if e.get("ends") not in ("", "never") else "") +
@@ -959,8 +1090,25 @@ def hook_failure(ev):
     out(name)
 
 
+def hook_stop(ev):
+    """Claude ends its turn with a question about an ask-first entry: the next yes from the person answers it."""
+    msg, sid = ev.get("last_assistant_message") or "", ev.get("session_id")
+    if "?" not in msg:
+        sys.exit(0)
+    seen, low = shown(sid), msg.lower()
+    for e in load():
+        if not e.active or not e.ask_first() or f"_ok:{e.id}" in seen:
+            continue
+        bases = [g.split("*")[0].rstrip("/") for g in e.globs()]
+        names = [b for b in bases if b] + [Path(b).name for b in bases if Path(b).name] + [e.id]
+        if any(n.lower() in low for n in names) or (e.id in seen and similar(msg, e.get("rule")) >= 0.15):
+            shown(sid, [f"_asked:{e.id}|changes to {', '.join(e.globs())}"])
+    sys.exit(0)
+
+
 HOOKS = {"SessionStart": hook_session_start, "UserPromptSubmit": hook_prompt, "PreToolUse": hook_pre_tool,
-         "PostToolUseFailure": hook_failure, "PostToolUse": hook_failure}
+         "PostToolUseFailure": hook_failure, "PostToolUse": hook_failure,
+         "Stop": hook_stop}
 
 
 def main():
@@ -993,6 +1141,7 @@ def main():
     p.add_argument("--block-edits", default="")
     p.add_argument("--broken", type=int, default=0)
     p.add_argument("--hold", action="store_true")
+    p.add_argument("--ask-first", action="store_true")
     p.add_argument("--contradicts", default="")
     p.add_argument("--replaces", default="")
     p.add_argument("--line", default="")

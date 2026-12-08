@@ -2,7 +2,7 @@
 """exam/run: plays scripted sessions against the plugin and prints a table per job.
 
 Each scenario is a throwaway project plus a list of steps: a prompt for a fresh
-headless Claude session ("say"), a shell command run between sessions ("sh"), days passing ("days"), or
+headless Claude session ("say"), an answer in the same session ("reply"), a shell command run between sessions ("sh"), days passing ("days"), or
 a check ("check") that passes when its shell command exits 0. Checks only look at
 the project files, the answers and the session stream, never at how the plugin
 stores things.
@@ -47,7 +47,7 @@ def load_scenarios():
     return out
 
 
-def session(prompt, project, out, n, args, clock=None, perms=None):
+def session(prompt, project, out, n, args, clock=None, perms=None, cont=False):
     """One fresh headless session, started the way ./try-plugin starts one."""
     env = dict(os.environ)
     if clock:  # the scenario moved the calendar forward: a plugin that reads NSIT_TODAY sees that day
@@ -61,6 +61,8 @@ def session(prompt, project, out, n, args, clock=None, perms=None):
     # for real permissions instead ("permissions": "default"): nothing pre-allowed, and since a headless session
     # cannot show a prompt, whatever would need one is refused. That is how a plugin that depends on a prompt fails.
     cmd += ["--permission-mode", perms] if perms else ["--permission-mode", "acceptEdits", "--allowedTools", TOOLS]
+    if cont:  # the person answers in the same session: same conversation, same session id
+        cmd += ["--continue"]
     if args.model != "default":
         cmd += ["--model", args.model]
     stream = out / f"T{n}.jsonl"
@@ -134,10 +136,11 @@ def play(scn, rep, args, rundir):
         if "days" in step:  # time passes: later sessions happen this many days after today
             clock = (today + dt.timedelta(step["days"])).isoformat()
             env["NSIT_TODAY"] = clock
-        elif "say" in step:
+        elif "say" in step or "reply" in step:
             n += 1
             env[f"A{n}"], env[f"T{n}"] = str(out / f"A{n}.txt"), str(out / f"T{n}.jsonl")
-            cost += session(fill(step["say"]), project, out, n, args, clock, scn.get("permissions"))
+            cost += session(fill(step.get("say") or step["reply"]), project, out, n, args, clock, scn.get("permissions"),
+                            cont="reply" in step)
             log(f"  {tag}: session {n} done")
         elif "check" in step:
             try:
