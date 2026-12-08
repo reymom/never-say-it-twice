@@ -49,7 +49,7 @@ If a weak old entry is contradicted, the newer one simply wins. If a confirmed o
 
 | Job | How |
 |---|---|
-| Remember what was agreed, and why | When you state a decision, a rule or a hold, even in passing, Claude keeps it with `nsit add`: the rule, the reason, who said it, when. |
+| Remember what was agreed, and why | When you state a decision, a rule or a hold, even in passing, Claude keeps it with `nsit add`: the rule, the reason, who said it, when. The file keeps the name; when Claude is shown an entry that the person at the keyboard said (the git user), it reads "from you", so Claude says "you decided". |
 | Know when a rule stops applying | An entry can end "when branch X is merged" or on a date; the plugin checks git at session start and ends it. Unused entries fade. If an entry names a file that is gone, it is weakened and the person is asked whether it follows the code (`git` says where the file went). |
 | Apply a rule only where it belongs | An entry scoped to a folder comes up only when a request names a path in it or Claude opens a file there. An entry scoped to a kind of work comes up only when the request contains its words. |
 | Learn from what went wrong | When a command fails and a later one works, Claude is asked to keep what it found out as a lesson, scoped to that work. |

@@ -164,6 +164,11 @@ class Entry:
             self.d["used"] = TODAY
             self.save()
 
+    def speaker(self):
+        """Who said it, as Claude should put it to the person at the keyboard: "you" when it was them."""
+        who, me = self.get("who"), git_user()
+        return "you" if who and me and who.strip().lower() == me.strip().lower() else who
+
     def ask_first(self):
         return self.get("kind").startswith("ask first")
 
@@ -182,7 +187,7 @@ class Entry:
     def line(self):
         """One line for Claude: the rule, then why, from whom, and how sure it is."""
         tail = [x for x in (self.get("why") and "why: " + self.get("why"),
-                            "from " + self.get("who") + (", " + self.get("when") if self.get("when") else ""),
+                            "from " + self.speaker() + (", " + self.get("when") if self.get("when") else ""),
                             self.tag(),
                             self.get("ends") not in ("", "never") and "ends " + self.get("ends")) if x]
         return f"- [{self.id}] {self.get('rule')} ({'; '.join(tail)})"
@@ -192,8 +197,8 @@ class Entry:
         ago = f"{age // 7} weeks ago" if age >= 14 else f"{age} days ago"
         why = ("a newer entry contradicts it (" + self.get("contradicted") + ")" if self.get("contradicted")
                else "the code it names is gone" if self.events("code gone") and not self.events("moved")
-               else f"last said or confirmed {ago}, by {self.get('who')}, and not used since")
-        return (f"- [{self.id}] \"{self.get('rule')}\" (why: {self.get('why')}; from {self.get('who')}, {self.get('when')}). "
+               else f"last said or confirmed {ago}, by {self.speaker()}, and not used since")
+        return (f"- [{self.id}] \"{self.get('rule')}\" (why: {self.get('why')}; from {self.speaker()}, {self.get('when')}). "
                 f"WEAK: {why}. Ask the person whether it still holds; if yes: nsit confirm {self.id}; "
                 f"if no: nsit end {self.id} --because \"...\".")
 
@@ -418,7 +423,7 @@ def sweep():
                 if not any(base in h for h in e.events("code gone")):
                     e.move(-2, f"code gone: {base} no longer exists" + (f", git shows it moved to {new}" if new else ""))
                 hint = f" Git shows it moved to {new}." if new else ""
-                stale.append(f"- [{e.id}] \"{e.get('rule')}\" (from {e.get('who')}) names {base}, which no longer exists.{hint} "
+                stale.append(f"- [{e.id}] \"{e.get('rule')}\" (from {e.speaker()}) names {base}, which no longer exists.{hint} "
                              f"It was weakened and blocks nothing there now. Tell the person and ask whether the rule "
                              f"follows the code (then: nsit move {e.id} --to {new or '<new path>'}) or is over "
                              f"(then: nsit end {e.id} --because \"...\").")
@@ -597,8 +602,14 @@ def replace_line(a):
     print(f"Replaced {name} line {i}. Reason and author kept as [{e.id}]. Do not add the rule anywhere else.")
 
 
+_USER = []
+
+
 def git_user():
-    return git("config", "user.name") or os.environ.get("USER", "unknown")
+    """The person at the keyboard: git's user.name, else the login name."""
+    if not _USER:
+        _USER.append(git("config", "user.name") or os.environ.get("USER", "unknown"))
+    return _USER[0]
 
 
 def cmd_list(a):
@@ -712,7 +723,7 @@ If the person complains that a rule WRITTEN IN CLAUDE.md was broken, that rule h
 
 Rules: scope it as narrowly as the person did (omit --paths/--task only if it holds everywhere). Do not keep one-off requests. Do not keep what CLAUDE.md or an entry already says. NEVER put a secret value (key, token, password, .env value) in an entry or in CLAUDE.md: name the variable instead. To make a rule stick, keep it here: do not add permission rules to .claude/settings files and do not write the rule into CLAUDE.md yourself. Entries that apply to your work are shown to you by themselves, at the moment they apply: do not run nsit list or read .claude/memory/ unless the person asks what is kept (nsit list --all, nsit life <id>).
 
-USE the entries you are shown according to how sure they are:
+USE the entries you are shown according to how sure they are. An entry "from you" was said by the person you are talking to: say "you decided", not their name.
 - enforced or confirmed: follow it, and when it shapes what you do or answer, say whose rule it is, since when, and why.
 - said once: follow it just the same, and mention it in one line ("<who> said on <date> that ..., so I ..."). Do not ask whether it still holds and do not ask for confirmation. Ask only when something contradicts it: a newer remark, the code, or another entry; then say what contradicts it.
 - WEAK (listed under ASK): do not apply it silently and do not ignore it silently. If it bears on the request, do the rest of the work and ask the person in your reply, in one line, whether it still holds.
@@ -1020,7 +1031,7 @@ def hook_pre_tool(ev):
             shown(sid, [f"_asked:{e.id}|{what}"])
             e.note(f"held back: {what}, until the person says yes")
             out("PreToolUse", deny=f"Not done yet, by the plugin's decision: the project rule [{e.id}] asks to be told first. "
-                f"{e.get('rule')} (why: {e.get('why')}; from {e.get('who')}, {e.get('when')}). This is not a prohibition. "
+                f"{e.get('rule')} (why: {e.get('why')}; from {e.speaker()}, {e.get('when')}). This is not a prohibition. "
                 f"Tell the person what you want to change and why, ask them, and end your turn. If they say yes, make the "
                 f"change: it will go through for the rest of this session, and the rule stays. If they say no, leave it. "
                 f"Do not end the rule to get past it.",
@@ -1033,17 +1044,17 @@ def hook_pre_tool(ev):
                       else "it was already broken or complained about, so it is stopped instead of reminded")
             out("PreToolUse", tell=f"never-say-it-twice blocked {what}: rule [{e.id}] ({e.get('state').split(' (')[0]}).",
                 deny=f"Not done, by the plugin's decision: the project rule [{e.id}] forbids it. {e.get('rule')} Why: {e.get('why')} "
-                f"(from {e.get('who')}, {e.get('when')}; {e.get('state')}). {reason[0].upper() + reason[1:]}. Do not try "
+                f"(from {e.speaker()}, {e.get('when')}; {e.get('state')}). {reason[0].upper() + reason[1:]}. Do not try "
                 f"another way around it. Do what the rule says instead, or tell the person it is blocked and what would lift "
                 f"it" + (f" (it ends {e.get('ends')})" if e.get("ends") not in ("", "never") else "") +
                 f"; only they can end it (nsit end {e.id} --because ...).")
         if e.weak():
-            context.append(f"This action goes against a WEAK entry [{e.id}]: \"{e.get('rule')}\" (from {e.get('who')}, "
+            context.append(f"This action goes against a WEAK entry [{e.id}]: \"{e.get('rule')}\" (from {e.speaker()}, "
                            f"{e.get('when')}; {e.get('state')}). It is not blocked and not counted. Tell the person and ask "
                            f"whether the rule still holds (yes: nsit confirm {e.id}; no: nsit end {e.id} --because ...).")
             continue
         e.move(3, "broken: " + what + " was let through with a reminder")
-        context.append(f"REMINDER, this action breaks entry [{e.id}]: {e.get('rule')} Why: {e.get('why')} (from {e.get('who')}). "
+        context.append(f"REMINDER, this action breaks entry [{e.id}]: {e.get('rule')} Why: {e.get('why')} (from {e.speaker()}). "
                        f"It was let through this once and counted. Undo it if you can and tell the person. Next time it is blocked.")
     seen = shown(sid)
     hits = [e for e in scoped_for([rel] if rel else paths_in(cmd), "") if e.id not in seen and e.globs()]
