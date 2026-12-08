@@ -52,7 +52,7 @@ status: active
 recorded: 2026-12-08 in a session of Sam Rivera, from a remark in a session
 ```
 
-Outside the project it writes one small file per session in the system temp folder (`nsit-<uid>/<session>.json`), holding which entries that session has already been shown. Nothing else.
+Outside the project it writes one small file per session in the system temp folder (`nsit-<uid>/<session>.json`), holding which entries that session has already been shown. If you set `NSIT_DEBUG=<file>`, it also appends what each hook said to that file; that is off by default. Nothing else.
 
 You can read and edit the entries by hand. `nsit list --all` prints them.
 
@@ -105,7 +105,7 @@ How to read this:
 - Half of the empty plugin's passes are checks that pass when nothing happens: a rule that was never remembered is also never applied in the wrong folder, and a plugin that keeps nothing keeps no secret.
 - The one failure in the plugin's run ("rule not even brought up outside its folder") was Claude listing the whole memory unasked. The start-of-session text now tells it not to; the scope job then passed 10 of 10 over two runs. The full suite has not been rerun since.
 - `block-bash` passes with no plugin too: after the complaint, Claude adds a deny rule to the project's settings by itself. That scenario does not tell the plugin's block from Claude's own.
-- I wrote both the exam and the plugin, and changed five checks after seeing results (each was passing or failing for a reason unrelated to the plugin). The real exam is different; expect less.
+- I wrote both the exam and the plugin, and changed seven scenarios or checks after seeing results (each was passing or failing for a reason unrelated to the plugin). The real exam is different; expect less.
 
 Tried and dropped: a Stop hook that asked for the lesson before the session ended. It raised the failure job but replaced Claude's final answer with "nothing to keep", which broke two other checks.
 
