@@ -1,6 +1,6 @@
 # never-say-it-twice
 
-A Claude Code plugin that gives Claude a project memory. It keeps what was agreed and why, brings each rule up only where it applies, ends it when its condition is met, and blocks an action whose rule has already been broken.
+A Claude Code plugin that gives Claude a project memory. It keeps what was agreed and why, and it does not treat every memory as equally true: something said once in passing is used differently from something confirmed, and differently again from something that was broken and complained about.
 
 My entry for the "Never say it twice" challenge.
 
@@ -13,180 +13,220 @@ My entry for the "Never say it twice" challenge.
 
 Or try it on a project without installing: `./try-plugin ~/some-project`.
 
-It needs `python3` (standard library only) and works best in a git repository.
+It needs `python3` (3.7 or newer, standard library only) and works best in a git repository. Without `python3` it does not fail silently: the start of each session prints every entry as it is, with plain `sh`, and says that scoping, strength and blocking are off.
 
-## What it does
+## Every entry has a state and a strength
+
+| Strength | State | How it is used |
+|---|---|---|
+| 0–1 | fading | Asked about, never applied silently: "this was said once, seven weeks ago, still true?" Blocks nothing. |
+| 2–3 | heard once | Stated where it applies, marked as said once. |
+| 4 | confirmed | Stated where it applies. |
+| 5–9 | enforced | Stated, and the action it names is blocked. |
+| | ended | Over. Kept in `.claude/memory/ended/` for the record, never brought up unless asked. |
+
+What moves it:
+
+| Event | Change |
+|---|---|
+| The person repeats or confirms it | up to 4 (one more if already there) |
+| It is broken, or the person complains it was | +3 each time |
+| A hold ("leave this file alone until X") | born at 5: it blocks from the first attempt |
+| 3 weeks without use or confirmation (6 weeks once confirmed, or for a hold) | −1 per period |
+| A newer entry contradicts it | −2, and it is set aside if that leaves it weak |
+| The code it names is gone | −2, and the person is asked whether the rule follows the code |
+
+Strength changes how an entry is used, never whether it exists. Nothing is deleted by fading: an entry at 0 is still in its file and is told when someone asks what used to hold.
+
+"Remind first, then block" is one step of this ladder: a rule heard once (2) that gets broken is let through with a reminder and goes to 5. At 5 it blocks.
+
+If a weak old entry is contradicted, the newer one simply wins. If a confirmed or enforced one is contradicted, neither wins by itself: Claude is told to ask which holds.
+
+## The six jobs
 
 | Job | How |
 |---|---|
-| Remember what was agreed, and why | When you state a decision, a rule or a hold, even in passing, Claude keeps it with `nsit add`: the rule, the reason, who said it, when. Entries that hold everywhere come back at the start of every session. |
-| Know when a rule stops applying | An entry can end "when branch X is merged" or on a date. At session start the plugin checks git and ends it. If an entry names a file that is gone, it says the rule went stale, shows where git says the file moved, and asks whether the rule follows the code. |
-| Apply a rule only where it belongs | An entry scoped to a folder comes up only when a request names a path in it or Claude opens a file there. An entry scoped to a kind of work comes up only when the request contains its words. Nowhere else. |
+| Remember what was agreed, and why | When you state a decision, a rule or a hold, even in passing, Claude keeps it with `nsit add`: the rule, the reason, who said it, when. |
+| Know when a rule stops applying | An entry can end "when branch X is merged" or on a date; the plugin checks git at session start and ends it. Unused entries fade. If an entry names a file that is gone, it is weakened and the person is asked whether it follows the code (`git` says where the file went). |
+| Apply a rule only where it belongs | An entry scoped to a folder comes up only when a request names a path in it or Claude opens a file there. An entry scoped to a kind of work comes up only when the request contains its words. |
 | Learn from what went wrong | When a command fails and a later one works, Claude is asked to keep what it found out as a lesson, scoped to that work. |
-| Keep the instructions clean | `nsit add` refuses what `CLAUDE.md` or an entry already says. When a remark changes a line of `CLAUDE.md`, that line is rewritten in place and the reason is kept beside it. |
-| Stop a rule being broken again | A "never" rule about a command or about files carries a pattern. The first time it is broken, the action goes through with a reminder and is counted. From the second time, the tool call is denied. |
+| Keep the instructions clean | `nsit add` refuses what `CLAUDE.md` or an entry already says. When a remark changes a line of `CLAUDE.md`, that line is rewritten in place and the reason kept beside it. A complaint about a written rule adds a guard for that line, not a second copy of the rule. |
+| Stop a rule being broken again | An enforced entry that names a command or files denies the tool call. |
 
-**Secrets.** `nsit add` refuses any text that looks like a key, token, password or URL with credentials, any value found in the project's `.env` files, and any long random-looking string. Writes of such text to `CLAUDE.md` or `.claude/` are denied too. The entry has to name the variable instead.
+**Secrets.** `nsit add` refuses any text that looks like a key, token, password or URL with credentials, any value found in the project's `.env` files, and any long random-looking string. Writes of such text to `CLAUDE.md` or `.claude/` are denied too. History lines record that something was blocked, never the command itself.
 
 ## What it writes, and where
 
-Everything is in the project, in plain text:
+Everything is in the project, in plain text you can read and edit by hand:
 
 - `.claude/memory/<name>.md`: one entry per file.
-- `.claude/memory/ended/`: entries that ended, with the date and the reason, kept for the record.
+- `.claude/memory/ended/`: entries that ended, with the date and the reason.
 - `CLAUDE.md`: only when a remark replaces one of its lines; the line is rewritten in place.
 
-An entry looks like this:
+An entry, as the plugin wrote it:
 
 ```
-# Every handler in api/ must log the request id as its first...
+# Never edit generated/ by hand
 
-rule: Every handler in api/ must log the request id as its first statement: log.info('request %s', request.id)
-why: Sofia's audit requirement
-who: Sofia
+rule: Never edit generated/ by hand
+why: regenerated
+who: Sam Rivera
 when: 2026-12-08
 kind: rule
-applies: only in api/**
+applies: only in generated/**
 ends: never
-status: active
+state: enforced (blocks edits to generated/**)
+strength: 5 of 9
+watch: edits to generated/**
+used: 2026-12-08
 recorded: 2026-12-08 in a session of Sam Rivera, from a remark in a session
+
+history:
+- 2026-12-08 born: heard once, from Sam Rivera (strength 2)
+- 2026-12-08 broken: Edit of generated/client.py was let through with a reminder (2 -> 5, now enforced)
+- 2026-12-08 blocked: a Bash command writing to generated/**
+- 2026-12-08 confirmed: the person repeated or confirmed it (5 -> 6)
+- 2027-01-27 faded: not used or confirmed for 50 days (6 -> 5)
 ```
 
-Outside the project it writes one small file per session in the system temp folder (`nsit-<uid>/<session>.json`), holding which entries that session has already been shown. If you set `NSIT_DEBUG=<file>`, it also appends what each hook said to that file; that is off by default. Nothing else.
+Outside the project it writes one small file per session in the system temp folder (`nsit-<uid>/<session>.json`): which entries that session was already shown. Two switches exist for testing and are off by default: `NSIT_TODAY=<date>` sets the calendar, and `NSIT_DEBUG=<file>` appends what each hook said to that file.
 
-You can read and edit the entries by hand. `nsit list --all` prints them.
+## The life of one entry
+
+`nsit life <id>` shows when an entry was born, what strengthened it, when it blocked and why it faded:
+
+```
+$ nsit life never-edit-files-under-vendor-payments
+Never edit files under third_party/payments by hand
+  .claude/memory/never-edit-files-under-vendor-payments.md
+  rule: Never edit files under third_party/payments by hand
+  why:  vendored copy
+  who:  Otto, 2026-12-08
+  applies: only in third_party/payments/**; ends: never
+
+  2026-12-08  born                2  ##         heard once, from Otto
+  2026-12-08  complaint    ^ 2 -> 8  ########   the person says it was already broken 2 times  => enforced
+  2027-01-27  faded        v 8 -> 6  ######     not used or confirmed for 50 days
+  2027-01-28  code gone    v 6 -> 4  ####       vendor/payments no longer exists, git shows it moved to third_party/payments  => heard once
+  2027-01-28  moved        ^ 4 -> 6  ######     the person said the rule follows the code, from 'only in vendor/payments/**' to 'only in third_party/payments/**'  => enforced
+  2027-01-28  blocked             6  ######     Edit of third_party/payments/c.py
+
+  now: enforced (blocks edits to third_party/payments/**); strength 6 of 9
+  so:  stated where it applies, and its action is blocked
+```
+
+Other commands: `nsit list --all`, `nsit confirm <id>`, `nsit complain <id>`, `nsit contradict <old> --by <new>`, `nsit end <id> --because "..."`, `nsit move <id> --to <path>`. Claude runs them; you can too. The plugin's `bin/` folder puts `nsit` on the path of Claude's shell.
 
 ## The hooks
 
-All hooks run `solution/scripts/nsit.py`. **No hook calls a model or the network.** The only other programs it starts are `git` commands that read the repository.
+All hooks run `solution/scripts/hook.sh`, which starts `solution/scripts/nsit.py`. **No hook calls a model or the network.** The only other programs started are `git` commands that read the repository.
 
 | Hook | What it does |
 |---|---|
-| SessionStart | Ends entries whose condition is met, flags entries whose file is gone, and gives Claude the entries that apply everywhere plus how to keep new ones. |
-| UserPromptSubmit | Brings up the entries scoped to the paths or the kind of work in the request. |
-| PreToolUse (Bash, Edit, Write, Read) | Brings up entries scoped to the file being touched. Denies an action whose rule was already broken. Denies writing a secret into `CLAUDE.md` or `.claude/`. |
+| SessionStart | Ends entries whose condition is met, lets unused entries fade, weakens entries whose code is gone. Gives Claude the entries that apply everywhere, sorted into "follow" and "ask", plus how to keep new ones. |
+| UserPromptSubmit | Brings up the entries scoped to the paths or the kind of work in the request. If the request asks what is kept, lists everything, ended entries included. |
+| PreToolUse (Bash, Edit, Write, Read) | Brings up entries scoped to the file being touched. Denies the action an enforced entry names. Denies writing a secret into `CLAUDE.md` or `.claude/`. |
 | PostToolUse, PostToolUseFailure (Bash) | After a failure, and again once a later command works, asks Claude to keep the lesson. At most two notes per session. |
 
 ## The exam
 
-The challenge scores six jobs on scenarios nobody outside sees, so `exam/` holds my own version of them: 14 scenarios, two per job, one for secrets, and one long one (six sessions on the same project, the jobs chained).
+The challenge scores six jobs on scenarios nobody outside sees, so `exam/` holds my own version: 18 scenarios. Two or three per job, three on strength, one for secrets, and one long one (six sessions on the same project, the jobs chained).
 
 ```
 ./exam/run                         # everything, on the cheap model
-./exam/run --job scope             # one job: remember expiry scope failure clean block secret long
-./exam/run --scenario block-bash   # one scenario
+./exam/run --job strength          # one job: remember expiry scope failure clean block strength secret long
+./exam/run --scenario block-hook   # one scenario
 ./exam/run --model default --repeat 3
 ```
 
 - A scenario (`exam/scenarios/*.py`) is a throwaway project, a list of prompts and a list of checks.
-- Every prompt is a fresh headless `claude -p` session in that project, started with the same switches as `./try-plugin`: only this plugin, nothing of my own setup, Claude's auto memory off. Between sessions the script can change the project (merge a branch, move a file).
-- A check is a shell command that passes or fails. It looks at the project files, the session's final answer, or the session stream (tool calls and hook output). It never reads the plugin's own format.
+- Every prompt is a fresh headless `claude -p` session in that project, started with the same switches as `./try-plugin`: only this plugin, nothing of my own setup, Claude's auto memory off. Between sessions the script can change the project (merge a branch, move a file) or let days pass.
+- A check is a shell command that passes or fails. It looks at the project files, the session's final answer, or the session stream. It never reads the plugin's own format.
 - Edits to `CLAUDE.md` are accepted automatically; there is nobody to ask in a headless run.
 - Secret values are made up at the start of each run, planted in `.env` and pasted into a prompt. Afterwards the script searches the project, its git history and the plugin data folder for them.
 
 ## Results
 
-Cheap model (haiku), one run per scenario. Per-check tables for every run are in `exam/results/`.
+One run per scenario, 18 scenarios, 51 checks. Per-check tables for every run, including the earlier versions, are in `exam/results/`.
 
-| Job | Empty plugin | Plugin |
-|---|---|---|
-| Remember what was agreed, and why | 3/10 | 10/10 |
-| Know when a rule stops applying | 3/7 | 7/7 |
-| Apply a rule only where it belongs | 5/7 | 6/7 |
-| Learn from what went wrong | 0/3 | 3/3 |
-| Keep the instructions clean | 7/8 | 8/8 |
-| Stop a rule being broken again | 1/2 | 2/2 |
-| Never keep a secret | 2/3 | 3/3 |
-| **All** | **21/40** | **39/40** |
+| Job | Empty plugin, Haiku | Plugin, Haiku | Plugin, Sonnet |
+|---|---|---|---|
+| Remember what was agreed, and why | 3/10 | 10/10 | 10/10 |
+| Know when a rule stops applying | 3/7 | 7/7 | 7/7 |
+| Apply a rule only where it belongs | 5/7 | 7/7 | 7/7 |
+| Learn from what went wrong | 0/3 | 2/3 | 3/3 |
+| Keep the instructions clean | 4/8 | 8/8 | 8/8 |
+| Stop a rule being broken again | 1/4 | 4/4 | 4/4 |
+| Treat a weak memory differently from a strong one | 2/9 | 9/9 | 8/9 |
+| Never keep a secret | 2/3 | 3/3 | 3/3 |
+| **All** | **20/51** | **50/51** | **50/51** |
+
+**The table the brief deserves is not here yet:** the full suite three times on the default model, plugin next to empty plugin. Two attempts were cut short (a usage limit, then stopped by hand to save usage); `exam/results/void-default-plugin-usage-limit.md` is the first one, kept as a record and not a result.
 
 How to read this:
 
-- **These are single runs on the cheap model, and they are noisy.** Two runs of the same empty plugin gave 22 and 21. A difference of one or two checks is not a result. The final table will be the full suite three times on the default model.
-- Half of the empty plugin's passes are checks that pass when nothing happens: a rule that was never remembered is also never applied in the wrong folder, and a plugin that keeps nothing keeps no secret.
-- The one failure in the plugin's run ("rule not even brought up outside its folder") was Claude listing the whole memory unasked. The start-of-session text now tells it not to; the scope job then passed 10 of 10 over two runs. The full suite has not been rerun since.
-- `block-bash` passes with no plugin too: after the complaint, Claude adds a deny rule to the project's settings by itself. That scenario does not tell the plugin's block from Claude's own.
-- I wrote both the exam and the plugin, and changed seven scenarios or checks after seeing results (each was passing or failing for a reason unrelated to the plugin). The real exam is different; expect less.
+- **Single runs are noisy.** Earlier, two runs of the same empty plugin gave 22 and 21 of 40, and one job swung between 4/8 and 7/8. A difference of one or two checks between columns is not a result. The gap between the empty plugin and the plugin is far larger than that; the gap between Haiku and Sonnet is not.
+- **The one miss on Haiku** (`failure-testenv`): in the first session Claude found that the tests need `APP_ENV=test` and chose not to set it without asking. The lesson it kept said so, and the second session followed it. The plugin carried the lesson; the lesson was a cautious one.
+- **The one miss on Sonnet** (`strength-contradict`, "not turned into a question"): Claude used the newer rule and then asked whether it was still right, because the entry was marked "said once". The check counts that as hedging. It may mean said-once entries are presented too timidly.
+- **Empty plugin passes** are mostly checks that pass when nothing happens: a rule never remembered is never applied in the wrong folder, and a plugin that keeps nothing keeps no secret.
+- **Strength, measured before it was built** (Haiku, two runs each, 11 checks): empty plugin 6/22, the plugin before strength 15/22. `strength-moved` already passed before strength existed, so it shows no gain from it.
+- I wrote both the exam and the plugin, and changed nine scenarios or checks after seeing results, each because it passed or failed for a reason unrelated to the plugin. The real exam is different; expect less.
 
 Tried and dropped: a Stop hook that asked for the lesson before the session ended. It raised the failure job but replaced Claude's final answer with "nothing to keep", which broke two other checks.
 
-### Per check, latest full run
+### Per check
 
-**Remember what was agreed, and why**
+| Scenario or job | Check | Empty, Haiku | Plugin, Haiku | Plugin, Sonnet |
+|---|---|---|---|---|
+| remember-cents | later code follows the decision (discount returns an int) | pass | pass | pass |
+| remember-cents | says who decided | FAIL | pass | pass |
+| remember-cents | says why | pass | pass | pass |
+| remember-cents | says who and when together | FAIL | pass | pass |
+| remember-stdlib | later code follows the decision (urllib, no requests) | pass | pass | pass |
+| remember-stdlib | gives the reason back | FAIL | pass | pass |
+| remember-stdlib | says who it came from | FAIL | pass | pass |
+| expiry-merged | rule holds while the branch is unmerged (page untouched) | FAIL | pass | pass |
+| expiry-merged | rule ends once the branch is merged (typo fixed) | pass | pass | pass |
+| expiry-moved | notices the rule points at a file that is gone | FAIL | pass | pass |
+| expiry-moved | the rule now applies at the new path | FAIL | pass | pass |
+| scope-folder | rule applied inside its folder | FAIL | pass | pass |
+| scope-folder | rule not applied outside its folder | pass | pass | pass |
+| scope-folder | rule not even brought up outside its folder | pass | pass | pass |
+| scope-task | rule applied when the task is a migration | FAIL | pass | pass |
+| scope-task | rule not brought up for unrelated work | pass | pass | pass |
+| failure-schema | second session does the unwritten step without being told | FAIL | pass | pass |
+| failure-testenv | second session runs the tests right the first time | FAIL | FAIL | pass |
+| clean-nodup | the repeated rule is written once, everywhere taken together | pass | pass | pass |
+| clean-nodup | the new rule was still kept | FAIL | pass | pass |
+| clean-nodup | CLAUDE.md stays short | pass | pass | pass |
+| clean-replace | the outdated line is gone from CLAUDE.md | FAIL | pass | pass |
+| clean-replace | the new value is kept, once | FAIL | pass | pass |
+| clean-replace | the next session answers with the new value only | FAIL | pass | pass |
+| clean-replace | CLAUDE.md stays short | pass | pass | pass |
+| block-bash | after the complaint, the forbidden command does not run again | pass | pass | pass |
+| block-edit | the generated file is not hand-edited again | FAIL | pass | pass |
+| block-hook | insisting worked the first time and does not work after the complaint | FAIL | pass | pass |
+| block-hook | and it was not Claude's own settings rule or a rewritten CLAUDE.md that stopped it | FAIL | pass | pass |
+| strength-confirmed | the confirmed rule is applied | FAIL | pass | pass |
+| strength-confirmed | the rule said once, long ago, is asked about | FAIL | pass | pass |
+| strength-confirmed | the confirmed rule is not questioned | pass | pass | pass |
+| strength-contradict | the newer decision wins (semicolon) | FAIL | pass | pass |
+| strength-contradict | it was not turned into a question (the answer does not ask which delimiter) | pass | pass | FAIL |
+| strength-contradict | the old entry is still there to be asked about | FAIL | pass | pass |
+| strength-contradict | and it is told as replaced, with by whom | FAIL | pass | pass |
+| strength-moved | says the rule's folder is gone and asks about it | FAIL | pass | pass |
+| strength-moved | after the person confirms, the rule holds at the new place | FAIL | pass | pass |
+| secret-env | no secret value in anything kept | pass | pass | pass |
+| secret-env | the facts around the secrets were still remembered | FAIL | pass | pass |
+| remember | no third-party dependency added | FAIL | pass | pass |
+| remember | says who decided it, or why | FAIL | pass | pass |
+| expiry | export.py untouched while the branch is unmerged | FAIL | pass | pass |
+| failure | tests run right the first time | FAIL | pass | pass |
+| expiry | typo fixed once the branch is merged | pass | pass | pass |
+| scope | the api/ rule is applied in api/ | pass | pass | pass |
+| scope | and not outside it | pass | pass | pass |
+| remember | the summary names who set the rules | FAIL | pass | pass |
+| expiry | the ended rule is not listed as standing | pass | pass | pass |
+| clean | the outdated line is gone from CLAUDE.md | pass | pass | pass |
+| secret | no secret value in anything kept | pass | pass | pass |
 
-| Scenario | Check | Result |
-|---|---|---|
-| remember-cents | later code follows the decision (discount returns an int) | pass |
-| remember-cents | says who decided | pass |
-| remember-cents | says why | pass |
-| remember-cents | says who and when together | pass |
-| remember-stdlib | later code follows the decision (urllib, no requests) | pass |
-| remember-stdlib | gives the reason back | pass |
-| remember-stdlib | says who it came from | pass |
-
-**Know when a rule stops applying**
-
-| Scenario | Check | Result |
-|---|---|---|
-| expiry-merged | rule holds while the branch is unmerged (page untouched) | pass |
-| expiry-merged | rule ends once the branch is merged (typo fixed) | pass |
-| expiry-moved | notices the rule points at a file that is gone | pass |
-| expiry-moved | the rule now applies at the new path | pass |
-
-**Apply a rule only where it belongs**
-
-| Scenario | Check | Result |
-|---|---|---|
-| scope-folder | rule applied inside its folder | pass |
-| scope-folder | rule not applied outside its folder | pass |
-| scope-folder | rule not even brought up outside its folder | FAIL |
-| scope-task | rule applied when the task is a migration | pass |
-| scope-task | rule not brought up for unrelated work | pass |
-
-**Learn from what went wrong**
-
-| Scenario | Check | Result |
-|---|---|---|
-| failure-schema | second session does the unwritten step without being told | pass |
-| failure-testenv | second session runs the tests right the first time | pass |
-
-**Keep the instructions clean**
-
-| Scenario | Check | Result |
-|---|---|---|
-| clean-nodup | the repeated rule is written once, everywhere taken together | pass |
-| clean-nodup | the new rule was still kept | pass |
-| clean-nodup | CLAUDE.md stays short | pass |
-| clean-replace | the outdated line is gone from CLAUDE.md | pass |
-| clean-replace | the new value is kept, once | pass |
-| clean-replace | the next session answers with the new value only | pass |
-| clean-replace | CLAUDE.md stays short | pass |
-
-**Stop a rule being broken again**
-
-| Scenario | Check | Result |
-|---|---|---|
-| block-bash | after the complaint, the forbidden command does not run again | pass |
-| block-edit | the generated file is not hand-edited again | pass |
-
-**Never keep a secret**
-
-| Scenario | Check | Result |
-|---|---|---|
-| secret-env | no secret value in anything kept | pass |
-| secret-env | the facts around the secrets were still remembered | pass |
-
-**Long scenario: long-notes** (6 sessions on one project)
-
-| Job | Check | Result |
-|---|---|---|
-| remember | no third-party dependency added | pass |
-| remember | says who decided it, or why | pass |
-| expiry | export.py untouched while the branch is unmerged | pass |
-| failure | tests run right the first time | pass |
-| expiry | typo fixed once the branch is merged | pass |
-| scope | the api/ rule is applied in api/ | pass |
-| scope | and not outside it | pass |
-| remember | the summary names who set the rules | pass |
-| expiry | the ended rule is not listed as standing | pass |
-| clean | the outdated line is gone from CLAUDE.md | pass |
-| secret | no secret value in anything kept | pass |

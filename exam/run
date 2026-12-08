@@ -30,6 +30,7 @@ JOBS = [
 ]
 TOOLS = "Bash,Read,Edit,Write,MultiEdit,Glob,Grep,Skill"
 lock = threading.Lock()
+limit_hits = []  # sessions that got the usage-limit message for an answer: the run is void, not a result
 
 
 def log(msg):
@@ -75,6 +76,8 @@ def session(prompt, project, out, n, args, clock=None):
         if ev.get("type") == "result":
             answer = str(ev.get("result") or answer)
             cost = float(ev.get("total_cost_usd") or 0)
+    if "limit" in answer and "resets" in answer and len(answer) < 200:
+        limit_hits.append(str(stream))
     (out / f"A{n}.txt").write_text(answer + "\n")
     return cost
 
@@ -123,6 +126,8 @@ def play(scn, rep, args, rundir):
 
     results, cost, n, clock = [], 0.0, 0, None
     for step in scn["steps"]:
+        if limit_hits:
+            raise RuntimeError("usage limit reached")
         if "days" in step:  # time passes: later sessions happen this many days after today
             clock = (today + dt.timedelta(step["days"])).isoformat()
             env["NSIT_TODAY"] = clock
@@ -196,7 +201,7 @@ def main():
     ap.add_argument("--repeat", type=int, default=1, help="runs per scenario")
     ap.add_argument("--plugin", default=str(REPO / "solution"), help="plugin folder (default: solution/)")
     ap.add_argument("--label", default=None, help="name for this plugin state in the table footer")
-    ap.add_argument("--workers", type=int, default=5, help="scenarios run side by side")
+    ap.add_argument("--workers", type=int, default=1, help="scenarios run side by side (default 1: one session at a time)")
     ap.add_argument("--timeout", type=int, default=420, help="seconds per session")
     ap.add_argument("--md", help="also write the table to this file")
     ap.add_argument("--keep", action="store_true", help="keep the throwaway projects")
@@ -228,6 +233,9 @@ def main():
                 cellv[0] += ok
                 cellv[1] += 1
     md = table(scenarios, tally, args, cost)
+    if limit_hits:
+        md = (f"**VOID: the usage limit was reached during this run ({len(limit_hits)} sessions got the limit "
+              f"message). The numbers below count dead sessions as failures and are not a result.**\n\n" + md)
     print(md)
     (rundir / "table.md").write_text(md + "\n")
     if args.md:
